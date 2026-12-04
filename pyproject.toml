@@ -5,3 +5,5 @@ pythonpath = ["."]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+# The team's TF-IDF model folder is third-party material, kept as shipped.
+extend-exclude = ["models"]

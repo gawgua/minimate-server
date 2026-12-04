@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP32 simulator · Minimate</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 100%/1.55 system-ui, sans-serif;
+      color: #15242d;
+      background: #edf3f5;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { background: #102832; color: #fff; }
+    header div, main { max-width: 69rem; margin: auto; padding-inline: clamp(1rem, 5vw, 3rem); }
+    header div { padding-block: 2.75rem; }
+    h1 { margin: 0 0 0.4rem; font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -0.05em; }
+    header p { color: #cee3e7; margin: 0; }
+    header a { color: #fff; }
+    main {
+      padding-block: 2rem 4rem;
+      display: grid;
+      grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+      gap: 1.25rem;
+      align-items: start;
+    }
+    h2 { margin: 0 0 0.9rem; font-size: 1.25rem; }
+    section.card {
+      background: #fff;
+      border: 1px solid #c8d8dd;
+      border-radius: 0.9rem;
+      padding: 1.25rem;
+      min-width: 0;
+    }
+    #board {
+      background: #0f3d2e;
+      border-radius: 0.9rem;
+      padding: 1.1rem;
+      box-shadow: inset 0 0 0 2px #1b5a44;
+    }
+    #oled {
+      display: block;
+      width: 100%;
+      aspect-ratio: 2 / 1;
+      background: #000;
+      border: 0.6rem solid #111;
+      border-radius: 0.35rem;
+      image-rendering: pixelated;
+    }
+    .label { color: #b9dccd; font: 0.75rem/1.4 ui-monospace, Menlo, Consolas, monospace; margin: 0.4rem 0 0; }
+    #controls { display: flex; align-items: center; gap: 1.25rem; margin-top: 1.1rem; flex-wrap: wrap; }
+    #button {
+      width: 5.5rem;
+      height: 5.5rem;
+      border-radius: 50%;
+      border: 0.45rem solid #2b2b2b;
+      background: radial-gradient(circle at 35% 30%, #e8504a, #9e1d18);
+      color: #fff;
+      font: 600 0.8rem system-ui, sans-serif;
+      cursor: pointer;
+      box-shadow: 0 0.35rem 0 #1a1a1a;
+      transition: transform 60ms, box-shadow 60ms;
+    }
+    #button:active, #button.pressed { transform: translateY(0.3rem); box-shadow: 0 0.05rem 0 #1a1a1a; }
+    #button:focus-visible { outline: 3px solid #ffd54a; outline-offset: 4px; }
+    #leds { display: grid; gap: 0.35rem; color: #dff0e8; font-size: 0.85rem; }
+    .led { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 50%; margin-right: 0.4rem; background: #3c4b46; vertical-align: -0.05rem; }
+    .led.on { background: #5df08a; box-shadow: 0 0 0.45rem #5df08a; }
+    .led.rec { background: #ff4d4d; box-shadow: 0 0 0.45rem #ff4d4d; }
+    .led.wait { background: #ffc94a; box-shadow: 0 0 0.45rem #ffc94a; }
+    #meter { height: 0.45rem; background: #23332e; border-radius: 1rem; overflow: hidden; margin-top: 0.9rem; }
+    #meter div { height: 100%; width: 0; background: #5df08a; transition: width 60ms; }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 0.35rem 1rem; margin: 0; font-size: 0.92rem; }
+    dt { color: #445c67; }
+    dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+    .settings { display: grid; gap: 0.8rem; margin-top: 1.25rem; padding-top: 1.1rem; border-top: 1px solid #dce7e9; }
+    .settings label { display: flex; align-items: center; gap: 0.6rem; font-size: 0.92rem; }
+    input[type=range] { flex: 1; }
+    a { color: #175d66; text-underline-offset: 0.2em; }
+    #serial {
+      height: 26rem;
+      overflow: auto;
+      margin: 0;
+      padding: 0.9rem 1rem;
+      background: #102832;
+      color: #dff0f2;
+      border-radius: 0.6rem;
+      font: 0.8rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    #serial-form { display: flex; gap: 0.5rem; margin-top: 0.6rem; }
+    #serial-form input { flex: 1; font: 0.9rem ui-monospace, Menlo, Consolas, monospace; padding: 0.4rem 0.6rem; border: 1px solid #9fb6bd; border-radius: 0.5rem; }
+    button.plain { font: inherit; padding: 0.4rem 0.9rem; border: 1px solid #9fb6bd; border-radius: 0.5rem; background: #fff; cursor: pointer; }
+    .hint { color: #445c67; font-size: 0.85rem; margin: 0.6rem 0 0; }
+    @media (max-width: 52rem) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header><div>
+    <h1>ESP32 simulator</h1>
+    <p>Your laptop plays the ESP32-S3: its microphone records, its speaker plays the reply, and the OLED and button run in this page. Recordings and logs show up on <a href="/dashboard" target="_blank" rel="noopener">the dashboard</a> as usual.</p>
+  </div></header>
+  <main>
+    <section class="card" aria-labelledby="device-heading">
+      <h2 id="device-heading">Device</h2>
+      <div id="board">
+        <canvas id="oled" width="640" height="320" role="img" aria-label="OLED display"></canvas>
+        <p class="label">SSD1306 128×64 · I2C 0x3C</p>
+        <div id="controls">
+          <button id="button" type="button" aria-describedby="button-hint">GPIO 7</button>
+          <div id="leds">
+            <span><span class="led" id="led-wifi"></span>Wi-Fi</span>
+            <span><span class="led" id="led-server"></span>Server</span>
+            <span><span class="led" id="led-state"></span><span id="state-text">Idle</span></span>
+          </div>
+        </div>
+        <div id="meter" aria-hidden="true"><div></div></div>
+        <p class="label" id="button-hint">Press to record up to 5 s, press again to stop. Press during a reply to stop it. Space works too.</p>
+      </div>
+      <dl style="margin-top:1.25rem">
+        <dt>Last intent</dt><dd id="last-intent">—</dd>
+        <dt>Last reply</dt><dd id="last-reply">—</dd>
+        <dt>Microphone</dt><dd id="mic-info">Asks for permission on the first recording</dd>
+      </dl>
+      <div class="settings">
+        <label>Speaker volume <input id="volume" type="range" min="0" max="100" value="60"> <span id="volume-text">60%</span></label>
+        <label><input id="processing" type="checkbox"> Browser echo cancellation, noise suppression and gain control (the INMP441 has none)</label>
+        <div><button class="plain" id="reset" type="button">Reset device</button></div>
+      </div>
+    </section>
+    <section class="card" aria-labelledby="serial-heading">
+      <h2 id="serial-heading">Serial monitor · 115200 baud</h2>
+      <pre id="serial" tabindex="0" aria-live="polite" aria-label="Serial output"></pre>
+      <form id="serial-form">
+        <input id="serial-input" autocomplete="off" placeholder="r to record, s to stop" aria-label="Serial input">
+        <button class="plain" type="submit">Send</button>
+      </form>
+      <p class="hint">Every line also goes to the server as a <code>LOG</code> frame, like the firmware.</p>
+    </section>
+  </main>
+  <script>
+    // Constants mirror minimate-esp32s3-client.ino.
+    const SAMPLE_RATE = 16000;
+    const CHUNK_SAMPLES = 800;
+    const MIN_SAMPLES = SAMPLE_RATE * 4 / 10;
+    const RECORDING_SAMPLES = SAMPLE_RATE * 5;
+    const REPLY_TIMEOUT_MS = 120000;
+    const REPLY_MAX_BYTES = SAMPLE_RATE * 2 * 15;
+    const RESULT_FACE_MS = 3000;
+    const RECONNECT_MS = 2000;
+    const LOG_QUEUE_LINES = 24;
+    const LOG_LINE_CHARS = 160;
+    const INTENT_NAMES = ["check_focus_session", "focus_session_control", "greeting",
+      "open_question", "out_of_scope", "repeat_response", "schedule_reminder"];
+    const INTENT_FACES = ["speaking", "speaking", "speaking", "speaking", "clarification",
+      "speaking", "speaking"];
+    const OLED_ON = "#9ee7ff";
+    const OLED_OFF = "#08141a";
+
+    // Resamples the laptop microphone to 16 kHz PCM16 and posts 800-sample chunks.
+    const CAPTURE_WORKLET = `
+      class Capture extends AudioWorkletProcessor {
+        constructor() {
+          super();
+          this.ratio = sampleRate / ${SAMPLE_RATE};
+          this.pos = 0; this.sum = 0; this.count = 0;
+          this.out = new Int16Array(${CHUNK_SAMPLES}); this.length = 0;
+          this.done = false;
+          this.port.onmessage = () => { this.done = true; };
+        }
+        process(inputs) {
+          if (this.done) return false;
+          const channel = inputs[0] && inputs[0][0];
+          if (!channel) return true;
+          for (let i = 0; i < channel.length; i++) {
+            // Average each window of input samples: a box low-pass before decimating.
+            this.sum += channel[i]; this.count++; this.pos++;
+            if (this.pos < this.ratio) continue;
+            this.pos -= this.ratio;
+            const value = Math.round(this.sum / this.count * 32768);
+            this.sum = 0; this.count = 0;
+            this.out[this.length++] = Math.max(-32768, Math.min(32767, value));
+            if (this.length === ${CHUNK_SAMPLES}) {
+              this.port.postMessage(this.out.buffer, [this.out.buffer]);
+              this.out = new Int16Array(${CHUNK_SAMPLES}); this.length = 0;
+            }
+          }
+          return true;
+        }
+      }
+      registerProcessor("capture", Capture);`;
+
+    const $ = selector => document.querySelector(selector);
+    const bootAt = performance.now();
+    let state = "idle";  // idle, recording, waiting, speaking
+    let starting = false;
+    let socket = null;
+    let connected = false;
+    let samplesSent = 0;
+    let waitingSince = 0;
+    let reply = [];
+    let replyBytes = 0;
+    let replyDropped = 0;
+    let resultFace = "idle";
+    let resultSince = 0;
+    let audio = null;
+    let microphone = null;
+    let capture = null;
+    let source = null;
+    let playback = null;
+    let workletLoaded = false;
+    const logQueue = [];
+    let logsDropped = 0;
+
+    // ---- Logging: Serial plus LOG frames, queued while offline like the firmware ----
+    function deviceLog(message) {
+      const now = performance.now() - bootAt;
+      const seconds = Math.floor(now / 1000);
+      const millis = String(Math.floor(now % 1000)).padStart(3, "0");
+      const line = `LOG [${seconds}.${millis}s] ${message}`.slice(0, LOG_LINE_CHARS - 1);
+      const serial = $("#serial");
+      const following = serial.scrollTop + serial.clientHeight >= serial.scrollHeight - 8;
+      serial.append(line.slice(4) + "\n");
+      if (following) serial.scrollTop = serial.scrollHeight;
+      if (logQueue.length === LOG_QUEUE_LINES) {
+        logQueue.shift();
+        logsDropped++;
+      }
+      logQueue.push(line);
+      flushLogs();
+    }
+
+    function flushLogs() {
+      if (!connected || socket.readyState !== WebSocket.OPEN) return;
+      if (logsDropped) {
+        socket.send(`LOG ${logsDropped} older lines dropped while offline`);
+        logsDropped = 0;
+      }
+      while (logQueue.length) socket.send(logQueue.shift());
+    }
+
+    function showResult(face) {
+      resultFace = face;
+      resultSince = performance.now();
+    }
+
+    function setState(next) {
+      state = next;
+      const led = $("#led-state");
+      led.className = "led" + (next === "recording" ? " rec" : next === "waiting" ? " wait" :
+        next === "speaking" ? " on" : "");
+      $("#state-text").textContent = next[0].toUpperCase() + next.slice(1);
+    }
+
+    // ---- WebSocket: the same /ws/asr protocol as the ESP32, with no subprotocol ----
+    function connect() {
+      if (!navigator.onLine) return setTimeout(connect, RECONNECT_MS);
+      const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/asr`;
+      const ws = new WebSocket(url);
+      ws.binaryType = "arraybuffer";
+      socket = ws;
+      ws.onopen = () => {
+        connected = true;
+        deviceLog("ASR connected. Press the button or enter r to record, s to stop.");
+      };
+      ws.onclose = () => {
+        if (socket !== ws) return;
+        if (connected) {
+          deviceLog("ASR disconnected. Any current recording was dropped.");
+          if (state === "recording" || state === "waiting") showResult("error");
+        }
+        connected = false;
+        resetRecording();
+        setTimeout(connect, RECONNECT_MS);
+      };
+      ws.onmessage = event => {
+        if (typeof event.data !== "string") return onAudio(event.data);
+        onText(event.data);
+      };
+    }
+
+    function resetConnection() {
+      const ws = socket;
+      if (ws) ws.close();
+    }
+
+    function onAudio(data) {
+      if (state !== "waiting") return;
+      const kept = Math.min(data.byteLength, REPLY_MAX_BYTES - replyBytes);
+      if (kept > 0) reply.push(new Uint8Array(data, 0, kept));
+      replyBytes += kept;
+      replyDropped += data.byteLength - kept;
+    }
+
+    function onText(text) {
+      if (/^[0-6]$/.test(text)) {
+        const intent = Number(text);
+        deviceLog(`Intent ${intent}: ${INTENT_NAMES[intent]}`);
+        showResult(INTENT_FACES[intent]);
+        $("#last-intent").textContent = `${intent} · ${INTENT_NAMES[intent]}`;
+      } else if (text === "-1") {
+        deviceLog("No intent (-1)");
+        showResult("clarification");
+        $("#last-intent").textContent = "-1 · no intent";
+      } else {
+        deviceLog("Unexpected ASR reply.");
+        showResult("error");
+      }
+      if (state === "waiting") {
+        setState("idle");
+        if (replyDropped) {
+          deviceLog(`Reply longer than the ${REPLY_MAX_BYTES}-byte buffer. Dropped ${replyDropped} bytes.`);
+        }
+        if (replyBytes >= 2) startPlayback();
+        else $("#last-reply").textContent = "No audio";
+      } else if (state === "recording") {
+        // An early response means the server rejected the current recording.
+        deviceLog("Resetting ASR connection after an early reply or response timeout.");
+        resetRecording();
+        resetConnection();
+      }
+    }
+
+    // ---- Microphone ----
+    async function openMicrophone() {
+      if (!audio) audio = new AudioContext();
+      await audio.resume();
+      if (!workletLoaded) {
+        const url = URL.createObjectURL(new Blob([CAPTURE_WORKLET], { type: "text/javascript" }));
+        await audio.audioWorklet.addModule(url);
+        URL.revokeObjectURL(url);
+        workletLoaded = true;
+      }
+      if (!microphone) {
+        const processing = $("#processing").checked;
+        microphone = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: processing, noiseSuppression: processing,
+                   autoGainControl: processing },
+        });
+        const track = microphone.getAudioTracks()[0];
+        $("#mic-info").textContent = `${track.label || "Default microphone"} · ` +
+          `${audio.sampleRate} Hz resampled to 16 kHz`;
+      }
+    }
+
+    function closeCapture() {
+      if (source) source.disconnect();
+      if (capture) {
+        capture.port.onmessage = null;
+        capture.port.postMessage("stop");
+        capture.disconnect();
+      }
+      source = capture = null;
+      $("#meter div").style.width = "0";
+    }
+
+    function resetRecording() {
+      if (state === "speaking") return;  // A reply already received keeps playing.
+      if (state === "recording") closeCapture();
+      setState("idle");
+    }
+
+    async function startRecording() {
+      if (!connected) return deviceLog("Wait for the ASR connection.");
+      if (state !== "idle" || starting) {
+        return deviceLog("A recording or response is already in progress.");
+      }
+      deviceLog("Starting recording");
+      starting = true;
+      try {
+        await openMicrophone();
+      } catch (error) {
+        deviceLog(`Could not start the microphone: ${error.message || error.name}`);
+        showResult("error");
+        return;
+      } finally {
+        starting = false;
+      }
+      if (!connected || state !== "idle") return;
+      deviceLog("Mic started");
+      capture = new AudioWorkletNode(audio, "capture", { numberOfOutputs: 0 });
+      capture.port.onmessage = event => sendChunk(new Int16Array(event.data));
+      source = audio.createMediaStreamSource(microphone);
+      source.connect(capture);
+      samplesSent = 0;
+      setState("recording");
+      resultFace = "idle";
+      deviceLog("Recording for up to 5 seconds. Press again or enter s to stop early.");
+    }
+
+    function sendChunk(samples) {
+      if (state !== "recording") return;
+      const count = Math.min(samples.length, RECORDING_SAMPLES - samplesSent);
+      if (!connected || socket.readyState !== WebSocket.OPEN) {
+        deviceLog("Could not send audio. Dropping recording.");
+        showResult("error");
+        resetRecording();
+        return resetConnection();
+      }
+      socket.send(samples.subarray(0, count));
+      let peak = 0;
+      for (let i = 0; i < count; i++) peak = Math.max(peak, Math.abs(samples[i]));
+      $("#meter div").style.width = `${Math.min(100, peak / 327.68)}%`;
+      samplesSent += count;
+      if (samplesSent === RECORDING_SAMPLES) finishRecording();
+    }
+
+    function finishRecording() {
+      resetRecording();
+      if (!connected || socket.readyState !== WebSocket.OPEN) {
+        deviceLog("Could not send END.");
+        showResult("error");
+        return resetConnection();
+      }
+      socket.send("END");
+      waitingSince = performance.now();
+      reply = [];
+      replyBytes = 0;
+      replyDropped = 0;
+      setState("waiting");
+      deviceLog("Waiting for transcription...");
+    }
+
+    function stopRecording() {
+      if (samplesSent >= MIN_SAMPLES) finishRecording();
+      else deviceLog("Record at least 0.4 seconds before stopping.");
+    }
+
+    // ---- Speaker ----
+    function startPlayback() {
+      const bytes = new Uint8Array(replyBytes - (replyBytes % 2));
+      let offset = 0;
+      for (const chunk of reply) {
+        const part = chunk.subarray(0, bytes.length - offset);
+        bytes.set(part, offset);
+        offset += part.length;
+      }
+      reply = [];
+      const samples = new Int16Array(bytes.buffer);
+      const volume = Number($("#volume").value) / 100;
+      const buffer = audio.createBuffer(1, samples.length, SAMPLE_RATE);
+      const channel = buffer.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768 * volume;
+      const ms = Math.round(samples.length * 1000 / SAMPLE_RATE);
+      deviceLog(`Playing reply: ${ms} ms`);
+      $("#last-reply").textContent = `${(ms / 1000).toFixed(2)} s of audio`;
+      playback = audio.createBufferSource();
+      playback.buffer = buffer;
+      playback.connect(audio.destination);
+      playback.onended = finishPlayback;
+      setState("speaking");
+      playback.start();
+    }
+
+    function finishPlayback() {
+      playback = null;
+      showResult(resultFace);  // Hold the reply face for RESULT_FACE_MS after speaking.
+      setState("idle");
+    }
+
+    // ---- Button and serial input ----
+    function onButton() {
+      deviceLog("Button pressed");
+      if (state === "idle") startRecording();
+      else if (state === "recording") stopRecording();
+      else if (state === "speaking") {
+        deviceLog("Stopping the reply.");
+        playback.stop();
+      } else deviceLog("Still waiting for the reply.");
+    }
+
+    $("#button").addEventListener("click", onButton);
+    document.addEventListener("keydown", event => {
+      if (event.code !== "Space" || event.repeat || event.target.closest("input, button, textarea")) return;
+      event.preventDefault();
+      $("#button").classList.add("pressed");
+      onButton();
+    });
+    document.addEventListener("keyup", event => {
+      if (event.code === "Space") $("#button").classList.remove("pressed");
+    });
+    $("#serial-form").addEventListener("submit", event => {
+      event.preventDefault();
+      const input = $("#serial-input");
+      for (const command of input.value) {
+        if (command === "r") startRecording();
+        else if (command === "s" && state === "recording") stopRecording();
+      }
+      input.value = "";
+    });
+    $("#volume").addEventListener("input", event => {
+      $("#volume-text").textContent = `${event.target.value}%`;
+    });
+    $("#processing").addEventListener("change", () => {
+      // Takes effect on the next recording.
+      if (microphone && state !== "recording") {
+        microphone.getTracks().forEach(track => track.stop());
+        microphone = null;
+      }
+    });
+    $("#reset").addEventListener("click", () => location.reload());
+    window.addEventListener("offline", () => {
+      deviceLog("Wi-Fi lost");
+      resetRecording();
+      resetConnection();
+    });
+    window.addEventListener("online", () => deviceLog(`Wi-Fi connected, server ${location.host}`));
+
+    // ---- OLED: 128x64 SSD1306 page layout drawn as a pixel grid ----
+    const oled = $("#oled");
+    const screen = oled.getContext("2d");
+    const SCALE = oled.width / 128;
+    const text = document.createElement("canvas");
+    text.width = 128;
+    text.height = 64;
+    const textContext = text.getContext("2d", { willReadFrequently: true });
+    let faces = null;
+    let shownKey = "";
+    let shownFace = "";
+    let faceSince = 0;
+
+    function drawPixels(isOn) {
+      screen.fillStyle = "#000";
+      screen.fillRect(0, 0, oled.width, oled.height);
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 128; x++) {
+          screen.fillStyle = isOn(x, y) ? OLED_ON : OLED_OFF;
+          screen.fillRect(x * SCALE, y * SCALE, SCALE - 1, SCALE - 1);
+        }
+      }
+    }
+
+    function renderText(title, detail) {
+      // Adafruit GFX text sizes 2 and 1, thresholded to single pixels.
+      textContext.fillStyle = "#000";
+      textContext.fillRect(0, 0, 128, 64);
+      textContext.fillStyle = "#fff";
+      textContext.textBaseline = "top";
+      textContext.font = "bold 16px monospace";
+      textContext.fillText(title, 0, 0);
+      textContext.font = "8px monospace";
+      textContext.fillText(detail, 0, 24);
+      const pixels = textContext.getImageData(0, 0, 128, 64).data;
+      drawPixels((x, y) => pixels[(y * 128 + x) * 4] > 110);
+    }
+
+    function currentFace(now) {
+      if (state === "recording") return "listening";
+      if (state === "waiting") return "processing";
+      if (state === "speaking") return resultFace;
+      if (resultFace !== "idle" && now - resultSince < RESULT_FACE_MS) return resultFace;
+      return "idle";
+    }
+
+    function tick() {
+      const now = performance.now();
+      if (state === "waiting" && now - waitingSince >= REPLY_TIMEOUT_MS) {
+        deviceLog("Resetting ASR connection after an early reply or response timeout.");
+        showResult("error");
+        resetRecording();
+        resetConnection();
+      }
+      $("#led-wifi").className = "led" + (navigator.onLine ? " on" : "");
+      $("#led-server").className = "led" + (connected ? " on" : "");
+      let key;
+      if (!navigator.onLine || !connected || !faces) {
+        key = navigator.onLine ? "server" : "wifi";
+        if (key !== shownKey) {
+          key === "wifi" ? renderText("Wi-Fi...", "Connecting to Wi-Fi")
+                         : renderText("Server...", "Connecting to ASR");
+        }
+      } else {
+        const face = currentFace(now);
+        if (face !== shownFace) {
+          shownFace = face;
+          faceSince = now;
+        }
+        const frame = Math.floor((now - faceSince) * faces.fps / 1000) % faces.frames;
+        const bar = state === "recording" ? Math.floor(128 * samplesSent / RECORDING_SAMPLES) : 0;
+        key = `${face}:${frame}:${bar}`;
+        if (key !== shownKey) {
+          const base = (faces.faces.indexOf(face) * faces.frames + frame) * 1024;
+          drawPixels((x, y) => y >= faces.face_rows
+            ? x < bar
+            : (faces.data[base + (y >> 3) * 128 + x] >> (y & 7)) & 1);
+        }
+      }
+      shownKey = key;
+      requestAnimationFrame(tick);
+    }
+
+    async function loadFaces() {
+      const response = await fetch("/simulate/faces.json");
+      const json = await response.json();
+      const raw = atob(json.data);
+      const data = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
+      faces = { ...json, data };
+    }
+
+    deviceLog("Boot, reset reason: simulator");
+    deviceLog("Connecting to Wi-Fi and ASR server...");
+    if (navigator.onLine) deviceLog(`Wi-Fi connected, server ${location.host}`);
+    loadFaces().catch(() => deviceLog("Could not load the OLED faces."));
+    requestAnimationFrame(tick);
+    connect();
+  </script>
+</body>
+</html>

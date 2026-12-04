@@ -2,11 +2,25 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
 from app.asr import ASRService
 from app.main import app
+from app.tts import TTSService
+
+
+class FakeVoice:
+    config = SimpleNamespace(sample_rate=16000)
+
+    def synthesize(self, text):
+        yield SimpleNamespace(audio_int16_array=np.full(len(text) * 10, 1000, np.int16))
+
+
+def speech(text):
+    """The PCM the fake TTS returns for text."""
+    return TTSService(FakeVoice()).synthesize(text)
 
 
 @pytest.fixture
@@ -23,6 +37,11 @@ def ws_reply():
             audio.extend(chunk)
 
     return receive
+
+
+@pytest.fixture(name="speech")
+def speech_fixture():
+    return speech
 
 
 @pytest.fixture(autouse=True)
@@ -46,9 +65,12 @@ def clean_env(monkeypatch, tmp_path):
         "INTENT_TFIDF_DIR",
         "INTENT_ENABLED",
         "INTENT_MODEL_ID",
+        "TTS_ENABLED",
+        "TTS_VOICE",
     ]:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(TTSService, "load", classmethod(lambda cls, voice: cls(FakeVoice())))
 
 
 @pytest.fixture

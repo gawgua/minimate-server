@@ -25,6 +25,7 @@ class Clip:
     recorded_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     result: dict | None = None
     error: str | None = None
+    reply_pcm: bytes | None = None
 
     def summary(self):
         return {
@@ -33,6 +34,7 @@ class Clip:
             "duration": len(self.pcm) / (2 * RATE),
             "error": self.error,
             "result": self.result,
+            "has_reply": self.reply_pcm is not None,
         }
 
 
@@ -113,9 +115,13 @@ async def choose_intent_model(request: Request):
 
 
 @router.get("/recordings/{clip_id}.wav")
-async def recording_audio(clip_id: str, request: Request, filtered: bool = False):
+async def recording_audio(
+    clip_id: str, request: Request, filtered: bool = False, reply: bool = False
+):
     for clip in request.app.state.recordings:
         if clip.id == clip_id:
-            pcm = clip.filtered_pcm if filtered else clip.pcm
+            if reply and clip.reply_pcm is None:
+                break
+            pcm = clip.reply_pcm if reply else clip.filtered_pcm if filtered else clip.pcm
             return Response(pcm16_to_wav(pcm), media_type="audio/wav", headers=NO_CACHE)
     raise HTTPException(404, "Recording expired or not found")

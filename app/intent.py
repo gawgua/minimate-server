@@ -101,6 +101,8 @@ def tfidf_normalize(text: str) -> str:
 # refused. The training code's common.normalize resolves to the copy above.
 TFIDF_GLOBALS = {
     ("common", "normalize"): tfidf_normalize,
+    # Pipelines retrained by scripts/train_tfidf.py reference this module's copy directly.
+    ("app.intent", "tfidf_normalize"): tfidf_normalize,
     **{
         (module, name): None
         for module, name in (

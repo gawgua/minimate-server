@@ -1,6 +1,7 @@
 import logging
 import math
 import os
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -11,6 +12,11 @@ INTENT_MODEL_ID = "nguen2929/minimate_intent_classifier"
 INTENT_TFIDF_DIR = "models/minimate_synthetic_v1"
 INTENT_MODELS = ("bamibert", "tfidf_lr")
 RATE = 16000
+TTS_VOICE = "vi_VN-vais1000-medium"
+# Piper voice names: <lang>_<REGION>-<dataset>-<quality>, e.g. vi_VN-vais1000-medium.
+VOICE_NAME = re.compile(
+    r"(?P<lang>[a-z]{2,3})_(?P<region>[A-Z]{2})-(?P<dataset>\w+?)-(?P<quality>x_low|low|medium|high)"
+)
 
 
 @dataclass(frozen=True)
@@ -29,6 +35,8 @@ class Settings:
     highpass_hz: int
     intent_default_model: str
     intent_tfidf_dir: str
+    tts_enabled: bool = True
+    tts_voice: str = TTS_VOICE
 
     @classmethod
     def load(cls):
@@ -65,6 +73,12 @@ class Settings:
         if intent_default_model not in INTENT_MODELS:
             raise ValueError(f"INTENT_DEFAULT_MODEL must be one of {', '.join(INTENT_MODELS)}")
         intent_tfidf_dir = os.path.expanduser(env("INTENT_TFIDF_DIR", INTENT_TFIDF_DIR).strip())
+        tts_enabled = env("TTS_ENABLED", "true").strip().lower()
+        if tts_enabled not in {"true", "false"}:
+            raise ValueError("TTS_ENABLED must be true or false")
+        tts_voice = env("TTS_VOICE", TTS_VOICE).strip()
+        if not VOICE_NAME.fullmatch(tts_voice) and not tts_voice.endswith(".onnx"):
+            raise ValueError("TTS_VOICE must be a Piper voice name or a local .onnx file")
         return cls(
             env("MODEL_ID", MODEL_ID),
             env("MODEL_DEVICE", "auto"),
@@ -80,4 +94,6 @@ class Settings:
             highpass_hz,
             intent_default_model,
             intent_tfidf_dir,
+            tts_enabled == "true",
+            os.path.expanduser(tts_voice),
         )

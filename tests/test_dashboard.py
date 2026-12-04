@@ -10,11 +10,12 @@ from fastapi.testclient import TestClient
 from app.dashboard import HISTORY_LIMIT, LOG_LIMIT
 from app.main import app
 from app.protocol import MAX_LOG_CHARS
+from app.replies import NO_INTENT_REPLY, REPLIES
 
 PCM = b"\x00\x80\xff\x7f" * 3200
 
 
-def test_dashboard_pairs_original_pcm_and_transcript(client, service, ws_reply):
+def test_dashboard_pairs_original_pcm_and_transcript(client, service, ws_reply, speech):
     page = client.get("/dashboard")
     assert page.status_code == 200
     assert "Minimate recordings" in page.text
@@ -28,7 +29,7 @@ def test_dashboard_pairs_original_pcm_and_transcript(client, service, ws_reply):
     with client.websocket_connect("/ws/asr") as ws:
         ws.send_bytes(noisy)
         ws.send_text("END")
-        assert ws_reply(ws) == ("0", clean)
+        assert ws_reply(ws) == ("0", speech(REPLIES["check_focus_session"]))
         ws.send_text("END")
         assert ws.receive_text() == "-1"
     samples, rate = service.model.transcribe.call_args.kwargs["audio"]
@@ -41,7 +42,9 @@ def test_dashboard_pairs_original_pcm_and_transcript(client, service, ws_reply):
     assert clip["result"]["intent"] == {**intent, "model": "bamibert", "accepted": True}
     assert "intent_id" not in clip["result"]
     assert clip["duration"] == 0.4
-    for suffix, expected in (("", noisy), ("?filtered=true", clean)):
+    assert clip["has_reply"] and clip["result"]["reply"]["text"] == REPLIES["check_focus_session"]
+    replies = (("?reply=true", speech(REPLIES["check_focus_session"])),)
+    for suffix, expected in (("", noisy), ("?filtered=true", clean), *replies):
         response = client.get(f"/dashboard/recordings/{clip['id']}.wav{suffix}")
         assert response.headers["content-type"] == "audio/wav"
         with wave.open(io.BytesIO(response.content), "rb") as audio:
@@ -87,7 +90,7 @@ def test_dashboard_routes_are_local_only(client):
             assert remote.get(path).status_code == 403
 
 
-def test_device_logs_reach_dashboard_without_touching_recording(client, ws_reply):
+def test_device_logs_reach_dashboard_without_touching_recording(client, ws_reply, speech):
     assert client.get("/dashboard/logs").json() == []
     with client.websocket_connect("/ws/asr") as ws:
         ws.send_text("LOG [1.250s] ASR connected")
@@ -97,7 +100,7 @@ def test_device_logs_reach_dashboard_without_touching_recording(client, ws_reply
         ws.send_text("LOG " + "x" * 1000)
         ws.send_text("END")
         text, audio = ws_reply(ws)
-        assert text == "-1" and len(audio) == len(PCM)
+        assert text == "-1" and audio == speech(NO_INTENT_REPLY)
     logs = client.get("/dashboard/logs")
     assert logs.headers["cache-control"] == "no-store"
     first, second, long = logs.json()

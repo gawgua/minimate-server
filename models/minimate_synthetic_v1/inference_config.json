@@ -1,0 +1,44 @@
+{
+  "model_file": "intent_pipeline.joblib",
+  "model_sha256": "fb2e912ca874285e7f32fc54e78a5139b4bd901b2b58787b8f31f4c048309b09",
+  "labels": [
+    "greeting",
+    "focus_session_control",
+    "check_focus_session",
+    "schedule_reminder",
+    "repeat_response",
+    "open_question",
+    "out_of_scope"
+  ],
+  "fallback_intent": "out_of_scope",
+  "threshold": 0.4,
+  "constraints_met": true,
+  "deployment_status": "validation_passed",
+  "selection_note": "minimize false rejection among feasible thresholds",
+  "constraints": {
+    "min_acc_accepted": 0.95,
+    "max_false_accept_oos": 0.1,
+    "max_false_reject": 0.15
+  },
+  "selected_metrics": {
+    "threshold": 0.4,
+    "n_total": 260.0,
+    "n_oos": 84.0,
+    "n_in_scope": 176.0,
+    "n_accepted": 168.0,
+    "accept_rate_all": 0.6461538461538462,
+    "clarify_rate_all": 0.10384615384615385,
+    "accuracy_on_accepted": 0.9523809523809523,
+    "false_reject_rate": 0.08522727272727272,
+    "false_accept_oos_rate": 0.08333333333333333,
+    "accepted_wrong_count": 8.0
+  },
+  "policy": "empty -> clarify; confidence < threshold -> clarify; OOS -> out_of_scope; otherwise accept for slot validation",
+  "block_focus_extension": false,
+  "dataset_version": "minimate-synthetic-v1",
+  "validation_sha256": "a10951e283136a1a2986121b75c15877175b11f769a190ce68b3dd02cf28dc82",
+  "train_sha256": "1a26e0606e8673dbf124e3dd27402116a6f9e4ddadddb33ef0afe8334215e08b",
+  "sklearn_version": "1.9.0",
+  "probe_used_for_selection": false,
+  "normalization": "NFC, lowercase, punctuation to spaces; preserve Vietnamese accents, digits and negation; preserve raw text for slots"
+}

@@ -10,7 +10,9 @@ __pycache__/
 *.bin
 *.wav
 *.csv
-models/
+models/*
+# The team's TF-IDF pipeline is not published online, so it lives in the repo.
+!models/minimate_synthetic_v1/
 .cache/
 hf-cache/
 .huggingface/

@@ -13,8 +13,20 @@ from .audio import clean_pcm16, pcm16_to_float32
 from .config import MODEL_ID, RATE, Settings
 from .dashboard import HISTORY_LIMIT, LOG_LIMIT, Clip, DeviceLog
 from .dashboard import router as dashboard_router
+from .focus import FOCUS_INTENTS, focus_reply, parse_state
 from .logging_config import configure_logging
-from .protocol import DIAGNOSTIC_SUBPROTOCOL, LOG_PREFIX, MAX_LOG_CHARS, NO_INTENT, Recording
+from .protocol import (
+    DIAGNOSTIC_SUBPROTOCOL,
+    INTENT_IDS,
+    INTENT_LABELS,
+    LOG_PREFIX,
+    MAX_LOG_CHARS,
+    NO_INTENT,
+    Recording,
+)
+from .replies import REPLIES, reply_text
+from .simulate import router as simulate_router
+from .tts import TTSService
 
 log = logging.getLogger(__name__)
 RETURN_CHUNK_BYTES = 1600
@@ -30,6 +42,17 @@ async def lifespan(app: FastAPI):
     except Exception:
         log.exception("ASR startup failed")
         raise
+    try:
+        tts = (
+            await asyncio.to_thread(TTSService.load, settings.tts_voice)
+            if settings.tts_enabled
+            else None
+        )
+    except Exception:
+        log.exception("TTS startup failed")
+        await service.close()
+        raise
+    app.state.tts = tts
     app.state.service = service
     app.state.recordings.clear()
     app.state.device_logs.clear()
@@ -40,14 +63,17 @@ async def lifespan(app: FastAPI):
         app.state.recordings.clear()
         app.state.device_logs.clear()
         app.state.service = None
+        app.state.tts = None
 
 
 app = FastAPI(title="ESP32 Vietnamese ASR", lifespan=lifespan)
 app.state.service = None
+app.state.tts = None
 app.state.recordings = deque(maxlen=HISTORY_LIMIT)
 app.state.device_logs = deque(maxlen=LOG_LIMIT)
 log_seq = count(1)
 app.include_router(dashboard_router)
+app.include_router(simulate_router)
 
 
 @app.get("/")
@@ -81,6 +107,10 @@ async def asr_socket(ws: WebSocket):
     settings = app.state.settings
     device = ws.client.host if ws.client else "unknown"
     recording = Recording(settings.min_samples, settings.max_samples)
+    tts = app.state.tts
+    last_reply = None  # (text, pcm) of the last spoken reply, for repeat_response.
+    focus_capable = False  # The device announced it runs the focus timer (`CAP focus`).
+    focus_state = None  # What the device last reported with `FOCUS <state> <seconds>`.
 
     async def send_error(message: str):
         if diagnostics:
@@ -104,6 +134,12 @@ async def asr_socket(ws: WebSocket):
                     message = text[len(LOG_PREFIX) :][:MAX_LOG_CHARS]
                     app.state.device_logs.append(DeviceLog(next(log_seq), device, message))
                     log.info("Device %s: %s", device, message)
+                    continue
+                if text == "CAP focus":
+                    focus_capable = True
+                    continue
+                if text is not None and text.startswith("FOCUS "):
+                    focus_state = parse_state(text) or focus_state
                     continue
                 if text != "END":
                     continue
@@ -142,14 +178,47 @@ async def asr_socket(ws: WebSocket):
                 await send_error(clip.error)
                 continue
             intent_id = result.pop("intent_id")
+            label = INTENT_LABELS[intent_id] if intent_id != NO_INTENT else None
+            focus_text, command = None, None
+            if label in FOCUS_INTENTS and focus_capable:
+                focus_text, command = focus_reply(
+                    label, result["text"], focus_state, REPLIES[label]
+                )
             clip.result = {
                 "type": "transcription",
                 "language": "vi",
                 "duration": duration,
                 **result,
+                "reply": None,
+                "focus": command.wire() if command else None,
             }
-            for start in range(0, len(filtered_pcm), RETURN_CHUNK_BYTES):
-                await ws.send_bytes(filtered_pcm[start : start + RETURN_CHUNK_BYTES])
+            if tts is None:
+                audio = filtered_pcm
+            else:
+                audio = b""
+                try:
+                    if intent_id == INTENT_IDS["repeat_response"] and last_reply is not None:
+                        text, audio = last_reply
+                        tts_seconds = 0.0
+                    else:
+                        text = focus_text or await reply_text(intent_id, result["text"])
+                        audio, tts_seconds = await tts.speak(text)
+                        last_reply = text, audio
+                    clip.result["reply"] = {
+                        "text": text,
+                        "seconds": len(audio) / (2 * RATE),
+                        "tts_seconds": tts_seconds,
+                    }
+                    clip.reply_pcm = audio
+                    log.info("Reply: %s", text)
+                except Exception:
+                    # The intent still reaches the device, just without speech.
+                    log.exception("Text to speech failed")
+            if command:
+                # Before the audio: the device treats the first plain intent frame as the end.
+                await ws.send_text(command.wire())
+            for start in range(0, len(audio), RETURN_CHUNK_BYTES):
+                await ws.send_bytes(audio[start : start + RETURN_CHUNK_BYTES])
             if diagnostics:
                 await ws.send_json(clip.result)
             else:

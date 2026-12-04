@@ -1,0 +1,25 @@
+{
+  "frozen_utc": "2026-11-25T15:38:08.703969+00:00",
+  "threshold": 0.4,
+  "validation_only": true,
+  "test_evaluated": false,
+  "scope": "seven-intent MiniMate, pause/resume/extend unsupported",
+  "files": {
+    "artifacts\\intent_pipeline.joblib": "fb2e912ca874285e7f32fc54e78a5139b4bd901b2b58787b8f31f4c048309b09",
+    "artifacts\\svm_pipeline.joblib": "d4bef9a9a138d495553655ac92c7854d6d9826a85ac1b00e4691a4bfa394f631",
+    "artifacts\\inference_config.json": "9dc6a28f377d9db8ea18454937b282411bab2ed40f24873c1e635a35a992bac0",
+    "src\\baseline_rules.py": "a89264777cad710a6a8ffce104508c9d68384336b290931b622082c52583fe31",
+    "src\\common.py": "e9b1f3b4467971a4bf36f949b7734a4d90d6a9356a034d68de89098536e897c0",
+    "src\\evaluate.py": "facc3d292e2b2c023b46835639d2aecd7392274299159f2d9330055dc6e3ab3b",
+    "src\\focus_scope.py": "307cf7359ee056de5502b57148f4271116a94ea6aff63296c2575b8a8f5bfa20",
+    "src\\predict.py": "9f4ff7bb405f4a71326b751d68daca50ea7f11a3aa48c95862aec6c47b6bda2d",
+    "src\\prepare_synthetic.py": "2cd5b422c608e8b6cb12fc9554cddf64738cee044a8e7a983193939da3de1b6b",
+    "src\\run_training.py": "ab91627ff3d4fba23382ec6fcbba0fd361ab9e32f9d3043ebe3c3607d5c1c910",
+    "src\\select_threshold.py": "1dd87035f31e84d65cd931cb5ea20d3420d2e4ef4de984d7a13d02cd92ae1055",
+    "src\\summarize_validation.py": "f72e0d4901e599a33f47136d836b7211768527d5333b50c3ac74c8cf2e14eff3",
+    "src\\train.py": "402c7d2cfcdfb1f6379aa2fcfe5f6e25eb4bb9e90155793926c9cff0ccd1eae6",
+    "data\\test.jsonl": "b0d9e92028df286eea7963cd9693ea8e4011b2c4823701c564f309a693661f64",
+    "data\\train.jsonl": "1a26e0606e8673dbf124e3dd27402116a6f9e4ddadddb33ef0afe8334215e08b",
+    "data\\validation.jsonl": "a10951e283136a1a2986121b75c15877175b11f769a190ce68b3dd02cf28dc82"
+  }
+}

@@ -18,6 +18,7 @@
     header div { padding-block: 2.75rem; }
     h1 { margin: 0 0 0.4rem; font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -0.05em; }
     header p { color: #cee3e7; margin: 0; }
+    header a { color: #fff; }
     main { padding-block: 2rem 4rem; }
     h2 { margin: 0; font-size: 1.25rem; }
     h3 { margin: 0 0 0.6rem; font-size: 0.94rem; }
@@ -89,7 +90,7 @@
 <body>
   <header><div>
     <h1>Minimate recordings</h1>
-    <p>Compare the original recording and the filtered audio used for transcription.</p>
+    <p>Compare the original recording, the filtered audio used for transcription, and the spoken reply sent to the ESP32. No board with you? Use the <a href="/simulate" target="_blank" rel="noopener">ESP32 simulator</a>.</p>
   </div></header>
   <main>
     <section id="model-panel" aria-label="Intent model">
@@ -121,11 +122,17 @@
           <audio controls preload="none" aria-label="Play filtered audio"></audio>
           <a download>Download filtered WAV</a>
         </div>
+        <div class="track reply" hidden>
+          <h4>Reply</h4>
+          <audio controls preload="none" aria-label="Play spoken reply"></audio>
+          <a download>Download reply WAV</a>
+        </div>
       </div>
       <div>
         <h3>Transcript</h3>
         <p class="transcript" lang="vi"></p>
         <p class="meta" hidden></p>
+        <p class="meta reply-text" lang="vi" hidden></p>
       </div>
     </article>
   </template>
@@ -171,6 +178,19 @@
         const meta = card.querySelector(".meta");
         meta.hidden = !intent;
         meta.textContent = intent ? describeIntent(intent) : "";
+        const reply = clip.result?.reply;
+        const replyText = card.querySelector(".reply-text");
+        replyText.hidden = !reply;
+        replyText.textContent = reply ? `Reply · ${reply.text}` : "";
+        const replyTrack = card.querySelector(".track.reply");
+        if (clip.has_reply && replyTrack.hidden) {
+          const url = `/dashboard/recordings/${encodeURIComponent(clip.id)}.wav?reply=true`;
+          replyTrack.querySelector("audio").src = url;
+          const download = replyTrack.querySelector("a");
+          download.href = url;
+          download.download = `minimate-${clip.id}-reply.wav`;
+          replyTrack.hidden = false;
+        }
       }
       const message = clips.length
         ? `${clips.length} of the last 10 recordings · Cleared on restart`

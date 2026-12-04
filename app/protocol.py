@@ -15,6 +15,8 @@ DIAGNOSTIC_SUBPROTOCOL = "asr-json"
 # Text frames starting with this prefix carry a device log line, not a command.
 LOG_PREFIX = "LOG "
 MAX_LOG_CHARS = 500
+# The ESP32 buffers the whole spoken reply before playing it. Keep in sync with the sketch.
+REPLY_MAX_SECONDS = 15
 
 
 class Recording:
