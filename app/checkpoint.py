@@ -7,8 +7,6 @@ from .config import MODEL_ID
 log = logging.getLogger(__name__)
 
 ASR_PATTERNS = ["*.json", "*.safetensors", "*.txt", "*.jinja", "*.model", "*.tiktoken"]
-# Config, weights, and tokenizer files only: skip notebooks and training_args.bin.
-INTENT_PATTERNS = ["*.json", "*.safetensors", "*.txt", "*.model"]
 
 
 def latest_snapshot(repo_id: str, allow_patterns, cache_dir=None, progress=None) -> Path:
@@ -80,10 +78,3 @@ def checkpoint(model_id=MODEL_ID, cache_dir=None) -> Path:
     ):
         raise ValueError("Expected original ViMD root Safetensors checkpoint")
     return path
-
-
-def intent_checkpoint(model_id: str, cache_dir=None, progress=None) -> str:
-    path = Path(model_id).expanduser()
-    if path.is_dir():
-        return str(path)
-    return str(latest_snapshot(model_id, INTENT_PATTERNS, cache_dir, progress))

@@ -7,7 +7,7 @@ from .intent import IntentClassifier, TfidfIntentClassifier
 
 log = logging.getLogger(__name__)
 
-MODEL_NAMES = {"bamibert": "BamiBERT", "tfidf_lr": "TF-IDF + Logistic Regression"}
+MODEL_NAMES = {"roberta_v4": "RoBERTa v4 (ONNX INT8)", "tfidf_lr": "TF-IDF + Logistic Regression"}
 WARM_UP_TEXT = "Xin chào."
 
 
@@ -42,7 +42,7 @@ class IntentSwitcher:
         with self._lock:
             return self.classifier, self.active
 
-    def set(self, classifier, active="bamibert"):
+    def set(self, classifier, active="roberta_v4"):
         with self._lock:
             self.classifier = classifier
             self.active = active if classifier is not None else None
@@ -90,7 +90,7 @@ class IntentSwitcher:
         if key == "tfidf_lr":
             classifier = TfidfIntentClassifier.load(self.settings.intent_tfidf_dir, self._report)
         else:
-            classifier = IntentClassifier.load(self.settings.intent_model_id, self._report)
+            classifier = IntentClassifier.load(self.settings.intent_model_dir, self._report)
         self._report(0.95, "Warming up")
         classifier.classify(WARM_UP_TEXT)
         return classifier

@@ -12,3 +12,6 @@ joblib>=1.5,<1.7
 # Piper is GPL-3.0-or-later; see Licensing in README.md.
 piper-tts>=1.8,<2
 scipy>=1.13,<2
+# The RoBERTa v4 intent model runs on ONNX Runtime with the Rust tokenizer.
+onnxruntime>=1.20,<2
+tokenizers>=0.21,<1

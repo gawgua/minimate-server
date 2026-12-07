@@ -1,6 +1,6 @@
 import pytest
 
-from app.config import INTENT_MODEL_ID, Settings
+from app.config import INTENT_MODEL_DIR, Settings
 from app.protocol import Recording
 
 
@@ -22,7 +22,7 @@ def test_defaults():
     settings = Settings.load()
     assert (settings.min_samples, settings.max_samples, settings.tokens) == (6400, 320000, 256)
     assert settings.device == settings.dtype == "auto"
-    assert settings.intent_enabled and settings.intent_model_id == INTENT_MODEL_ID
+    assert settings.intent_enabled and settings.intent_model_dir == INTENT_MODEL_DIR
     assert settings.highpass_hz == 100
 
 
@@ -35,7 +35,7 @@ def test_defaults():
         ("MIN_AUDIO_SECONDS", "nan"),
         ("MAX_AUDIO_SECONDS", "0.1"),
         ("INTENT_ENABLED", "maybe"),
-        ("INTENT_MODEL_ID", ""),
+        ("INTENT_MODEL_DIR", ""),
         ("HIGHPASS_HZ", "-1"),
         ("HIGHPASS_HZ", "301"),
     ],

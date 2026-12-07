@@ -50,7 +50,7 @@ def select_device(torch, device: str, dtype: str):
 class ASRService:
     def __init__(self, model, torch, device, classifier=None, intents=None):
         self.model = model
-        self.intents = intents or IntentSwitcher(classifier=classifier, active="bamibert")
+        self.intents = intents or IntentSwitcher(classifier=classifier, active="roberta_v4")
         self.torch = torch
         self.device = device
         self.ready = True

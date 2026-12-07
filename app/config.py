@@ -8,9 +8,9 @@ from decimal import Decimal
 from dotenv import load_dotenv
 
 MODEL_ID = "duclvQ/qwen3-asr-1.7b-vimd-full"
-INTENT_MODEL_ID = "nguen2929/minimate_intent_classifier"
+INTENT_MODEL_DIR = "models/hf_intent_v4"
 INTENT_TFIDF_DIR = "models/minimate_synthetic_v1"
-INTENT_MODELS = ("bamibert", "tfidf_lr")
+INTENT_MODELS = ("roberta_v4", "tfidf_lr")
 RATE = 16000
 TTS_VOICE = "vi_VN-vais1000-medium"
 # Piper voice names: <lang>_<REGION>-<dataset>-<quality>, e.g. vi_VN-vais1000-medium.
@@ -31,7 +31,7 @@ class Settings:
     port: int
     log_level: str
     intent_enabled: bool
-    intent_model_id: str
+    intent_model_dir: str
     highpass_hz: int
     intent_default_model: str
     intent_tfidf_dir: str
@@ -66,10 +66,10 @@ class Settings:
         highpass_hz = int(env("HIGHPASS_HZ", "100"))
         if not 0 <= highpass_hz <= 300:
             raise ValueError("HIGHPASS_HZ must be between 0 and 300")
-        intent_model_id = os.path.expanduser(env("INTENT_MODEL_ID", INTENT_MODEL_ID).strip())
-        if intent_enabled == "true" and not intent_model_id:
-            raise ValueError("INTENT_MODEL_ID must be set when intent classification is enabled")
-        intent_default_model = env("INTENT_DEFAULT_MODEL", "bamibert").strip()
+        intent_model_dir = os.path.expanduser(env("INTENT_MODEL_DIR", INTENT_MODEL_DIR).strip())
+        if intent_enabled == "true" and not intent_model_dir:
+            raise ValueError("INTENT_MODEL_DIR must be set when intent classification is enabled")
+        intent_default_model = env("INTENT_DEFAULT_MODEL", "roberta_v4").strip()
         if intent_default_model not in INTENT_MODELS:
             raise ValueError(f"INTENT_DEFAULT_MODEL must be one of {', '.join(INTENT_MODELS)}")
         intent_tfidf_dir = os.path.expanduser(env("INTENT_TFIDF_DIR", INTENT_TFIDF_DIR).strip())
@@ -90,7 +90,7 @@ class Settings:
             port,
             level,
             intent_enabled == "true",
-            intent_model_id,
+            intent_model_dir,
             highpass_hz,
             intent_default_model,
             intent_tfidf_dir,

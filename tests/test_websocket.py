@@ -105,7 +105,7 @@ def test_intent_classifies_clean_transcript_and_recovers(client, service, ws_rep
     ]
     service.classifier = classifier
     with client.websocket_connect("/ws/asr", subprotocols=["asr-json"]) as ws:
-        for expected in (None, {**prediction, "model": "bamibert", "accepted": True}):
+        for expected in (None, {**prediction, "model": "roberta_v4", "accepted": True}):
             ws.send_bytes(PCM)
             ws.send_text("END")
             reply = json.loads(ws_reply(ws)[0])

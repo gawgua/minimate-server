@@ -64,7 +64,7 @@ def clean_env(monkeypatch, tmp_path):
         "INTENT_DEFAULT_MODEL",
         "INTENT_TFIDF_DIR",
         "INTENT_ENABLED",
-        "INTENT_MODEL_ID",
+        "INTENT_MODEL_DIR",
         "TTS_ENABLED",
         "TTS_VOICE",
     ]:

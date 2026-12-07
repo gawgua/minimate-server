@@ -1,6 +1,18 @@
 # ESP32 Vietnamese ASR server
 
-Stream push-to-talk audio from an ESP32-S3 to a Python host on the same Wi-Fi network. Send `END` to receive a spoken Vietnamese reply and the predicted intent ID over the open WebSocket. The dashboard pairs the original, filtered, and reply audio with the Vietnamese transcript. The FastAPI process runs Qwen ASR, the fine-tuned BamiBERT classifier, and Piper text to speech locally.
+Stream push-to-talk audio from an ESP32-S3 to a Python host on the same Wi-Fi network. Send `END` to receive a spoken Vietnamese reply and the predicted intent ID over the open WebSocket. The dashboard pairs the original, filtered, and reply audio with the Vietnamese transcript. The FastAPI process runs Qwen ASR, the team's RoBERTa v4 intent classifier, and Piper text to speech locally.
+
+## Pipeline
+
+| Step | Component | Runs on | Measured time |
+| --- | --- | --- | --- |
+| Clean audio | 9-sample median declick, then a zero-phase high-pass at `HIGHPASS_HZ` | CPU, NumPy | a few ms |
+| Speech to text | [Qwen3-ASR 1.7B ViMD fine-tune](https://huggingface.co/duclvQ/qwen3-asr-1.7b-vimd-full) | CUDA, or CPU BF16 | 1.5–2.6 s on CPU BF16 |
+| Intent | RoBERTa v4, ONNX INT8 (default), or TF-IDF + logistic regression | CPU | about 16 ms, or under 1 ms |
+| Focus command | Rule parser in `app/focus.py` | CPU | under 1 ms |
+| Reply speech | [Piper](https://github.com/OHF-Voice/piper1-gpl) `vi_VN-vais1000-medium`, canned replies cached at startup | CPU | 0 s cached, about 0.1 s otherwise |
+
+Times were measured on 2026-12-07 in WSL with no GPU, using 1.4–3 s spoken commands. From `END` to the last reply byte took 1.6–2.7 s, almost all of it ASR. The server holds one recording at a time in the model: other clients wait for the lock.
 
 ## Installation
 
@@ -23,7 +35,7 @@ cp .env.example .env
 
 The first startup resolves `duclvQ/qwen3-asr-1.7b-vimd-full` and downloads root Safetensors weights plus tokenizer and processor assets into the Hugging Face cache. The fine-tune contains BF16 weights. The server loads the whole checkpoint on one device with `Qwen3ASRModel.from_pretrained()`.
 
-On every startup, the server asks the Hub for the newest commit of each Hub-hosted model. If there is a new commit, it downloads only the changed files. Otherwise it reuses the cache. The log shows `Using <repo> at commit <hash>` for each model. If the Hub is unreachable or returns a server error, startup logs a warning and loads the cached copy. Authentication and missing-repository errors still stop startup. A model given as a local directory is never checked. Updates happen only at startup, so restart the server to pick up a new commit. If a new classifier commit changes the label order, update the ESP32 `IntentId` enum to match. [ViMD model card](https://huggingface.co/duclvQ/qwen3-asr-1.7b-vimd-full) · [Qwen backend](https://github.com/QwenLM/Qwen3-ASR)
+On every startup, the server asks the Hub for the newest commit of the ASR model. If there is a new commit, it downloads only the changed files. Otherwise it reuses the cache. The log shows `Using <repo> at commit <hash>`. If the Hub is unreachable or returns a server error, startup logs a warning and loads the cached copy. Authentication and missing-repository errors still stop startup. A model given as a local directory is never checked. Updates happen only at startup, so restart the server to pick up a new commit. [ViMD model card](https://huggingface.co/duclvQ/qwen3-asr-1.7b-vimd-full) · [Qwen backend](https://github.com/QwenLM/Qwen3-ASR)
 
 To prefetch before deployment, run either command. The script prints the local snapshot path.
 
@@ -34,11 +46,28 @@ python scripts/download_model.py --cache-dir /data/hf-cache
 
 For a custom cache, set `HF_HUB_CACHE=/data/hf-cache` in the launch environment or set `MODEL_ID` to the printed snapshot path. For disconnected operation, set `HF_HUB_OFFLINE=1` before launch. This skips the update check. Preserve the entire cache, including blobs referenced by snapshot symlinks, when moving it between machines. Keep caches outside the source tree.
 
-Startup also loads the [Minimate intent classifier](https://huggingface.co/nguen2929/minimate_intent_classifier/) and its tokenizer on CPU. To prepare for offline operation, start the server online once or prefetch the classifier with `hf download nguen2929/minimate_intent_classifier`. For a private checkpoint, authenticate with `hf auth login` before the first download. The classifier is pinned to one commit, so its tokenizer and weights always come from the same revision. You can also set `INTENT_MODEL_ID` to a local Transformers export containing the tokenizer, trained head, and `config.json` with the intent names in `id2label`. An enabled classifier must load before the server is ready. Set `INTENT_ENABLED=false` for transcription-only operation.
+## Intent models
 
-A second intent model is available: a TF-IDF + logistic regression pipeline trained by another team member, with a validated confidence threshold of 0.40. Place its `intent_pipeline.joblib` and `inference_config.json` in `INTENT_TFIDF_DIR`, which defaults to `models/minimate_synthetic_v1`, committed because the model is not published online. The server checks the SHA-256 in `inference_config.json` before loading, and loads the pickle through an allowlist that refuses any class except the 8 sklearn, numpy, and joblib classes the pipeline uses. It needs `scikit-learn` 1.9.x. A version mismatch logs one warning. `INTENT_DEFAULT_MODEL` picks the model loaded at startup.
+The server ships two intent models. Only one is in memory at a time, and the dashboard switches between them. Both predict the same 7 intents: `check_focus_session`, `focus_session_control`, `greeting`, `open_question`, `out_of_scope`, `repeat_response`, and `schedule_reminder`. The intent ID sent to the ESP32 comes from the label name, in the order of the ESP32 `IntentId` enum, never from a model's own class index. A model with a different label order needs no firmware change.
 
-`scripts/train_tfidf.py` retrains that pipeline on the latest [minimate_intent](https://huggingface.co/datasets/nguen2929/minimate_intent) dataset. It uses the same paraphrase-group split as the BamiBERT notebook and picks word (1, 2) or char_wb (3, 5) n-grams and C from 0.5 to 4 by validation macro-F1. It then picks the threshold with the fewest in-scope rejections among those with ≥95% accepted accuracy, ≤10% OOS false accepts and ≤15% false rejects. It writes `intent_pipeline.joblib`, `inference_config.json`, `comparison.json` and `test_split.csv` to `models/minimate_tfidf_<commit>`. The comparison scores the team pipeline as shipped and the team recipe retrained on its original 1796-row dataset without our validation and test texts. The shipped pipeline may have trained on every test text, so only the retrained recipe is a clean comparison. The script exits 1 when no threshold passes, and the server then refuses the pipeline. Point `INTENT_TFIDF_DIR` at the output folder to use it.
+| | RoBERTa v4 (`roberta_v4`, default) | TF-IDF + LR (`tfidf_lr`) |
+| --- | --- | --- |
+| Model | 12-layer RoBERTa classifier, 20,481-token byte-level BPE vocabulary | TF-IDF word 1–2-grams + logistic regression, C=2 |
+| File | `model_int8.onnx`, dynamic INT8, 99 MiB | `intent_pipeline.joblib`, 0.55 MB |
+| Runtime | `onnxruntime` + `tokenizers`, no PyTorch | `scikit-learn` 1.9.x |
+| Speed on CPU | about 16 ms per sentence | under 1 ms |
+| Threshold | None. Every prediction is used. | 0.40. Lower scores send `-1`. |
+| Accuracy on the team's 256-row test split | 91.4% | 87.5% before the threshold |
+| Pause and resume | `focus_session_control` | `out_of_scope` |
+| Author | [@Hiepnguyen17](https://github.com/Hiepnguyen17), [TTNT_MINIMATE](https://github.com/Hiepnguyen17/TTNT_MINIMATE/tree/68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_intent_v4) | Another team member, `models/minimate_synthetic_v1` |
+
+Most RoBERTa v4 errors on that test split are label disagreements rather than mistakes. The split labels resume and cancel requests, and greetings that mention studying, as `out_of_scope`. RoBERTa v4 labels them `focus_session_control` and `greeting`. The earlier BamiBERT classifier scored 91.8% on the same split and made most of the same choices. RoBERTa v4 replaced it on 2026-12-07.
+
+Startup loads RoBERTa v4 from `INTENT_MODEL_DIR`, by default `models/hf_intent_v4`, on CPU. The folder needs `config.json` with the intent names in `id2label`, `tokenizer.json`, and `model_int8.onnx`. When the folder is the default and a file is missing, startup downloads it from `minimate_intent_v4/models/hf_intent_v4` in [the `Hiepnguyen17/TTNT_MINIMATE` repo](https://github.com/Hiepnguyen17/TTNT_MINIMATE/tree/68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_intent_v4) at commit `68a89c7` and checks its pinned SHA-256. The download is about 105 MB. Later starts use the local copy and work offline. The folder is ignored by git. To use a newer export, point `INTENT_MODEL_DIR` at it, or update the commit and hashes in `app/intent.py`. Inputs are cut at 64 tokens, as in training. Load takes about 2 s. Set `INTENT_DEFAULT_MODEL=tfidf_lr` to start with the TF-IDF model instead. An enabled classifier must load before the server is ready. Set `INTENT_ENABLED=false` for transcription-only operation.
+
+The TF-IDF + logistic regression pipeline has a validated confidence threshold of 0.40. Place its `intent_pipeline.joblib` and `inference_config.json` in `INTENT_TFIDF_DIR`, which defaults to `models/minimate_synthetic_v1`, committed because the model is not published online. The server checks the SHA-256 in `inference_config.json` before loading, and loads the pickle through an allowlist that refuses any class except the 8 sklearn, numpy, and joblib classes the pipeline uses. It needs `scikit-learn` 1.9.x. A version mismatch logs one warning. `INTENT_DEFAULT_MODEL` picks the model loaded at startup.
+
+`scripts/train_tfidf.py` retrains that pipeline on the latest [minimate_intent](https://huggingface.co/datasets/nguen2929/minimate_intent) dataset. It uses the same paraphrase-group split as the earlier BamiBERT training notebook and picks word (1, 2) or char_wb (3, 5) n-grams and C from 0.5 to 4 by validation macro-F1. It then picks the threshold with the fewest in-scope rejections among those with ≥95% accepted accuracy, ≤10% OOS false accepts and ≤15% false rejects. It writes `intent_pipeline.joblib`, `inference_config.json`, `comparison.json` and `test_split.csv` to `models/minimate_tfidf_<commit>`. The comparison scores the team pipeline as shipped and the team recipe retrained on its original 1796-row dataset without our validation and test texts. The shipped pipeline may have trained on every test text, so only the retrained recipe is a clean comparison. The script exits 1 when no threshold passes, and the server then refuses the pipeline. Point `INTENT_TFIDF_DIR` at the output folder to use it.
 
 ```sh
 python scripts/train_tfidf.py
@@ -46,7 +75,11 @@ python scripts/train_tfidf.py --revision <commit> --output models/minimate_tfidf
 python scripts/train_tfidf.py --input data.csv --baseline '' --baseline-revision ''
 ```
 
+## Text to speech
+
 Startup then loads the [Piper](https://github.com/OHF-Voice/piper1-gpl) voice `TTS_VOICE` on CPU, by default [`vi_VN-vais1000-medium`](https://huggingface.co/rhasspy/piper-voices/tree/main/vi/vi_VN/vais1000/medium) from `rhasspy/piper-voices`. The first start downloads its 61 MB ONNX model and config into the Hugging Face cache. Later starts use the cache when the Hub is unreachable or `HF_HUB_OFFLINE=1`. Startup synthesizes every canned reply once, about 2 s, so those replies cost nothing per request. Other Piper voices work by name, for example `vi_VN-25hours_single-low`, or as a local `.onnx` path with its `.onnx.json` beside it. A voice that fails to load stops startup. Set `TTS_ENABLED=false` to skip TTS and send the filtered recording back instead, as earlier versions did.
+
+## Running
 
 ```sh
 python3 server.py
@@ -54,7 +87,7 @@ python3 server.py
 
 Run this command from the project root in your activated virtual environment. The server reads its bind settings from `.env` and starts one Uvicorn worker.
 
-Before serving requests, startup loads the models and runs one warm-up using one second of silence for ASR and a short Vietnamese phrase for the enabled classifier. Both models stay in memory between requests, including while the server is idle. A load or warm-up failure stops startup. Shutdown drains active model work before releasing the weights.
+Before serving requests, startup loads the models and runs one warm-up using one second of silence for ASR and a short Vietnamese phrase for the enabled classifier. All models stay in memory between requests, including while the server is idle. A load or warm-up failure stops startup. Shutdown drains active model work before releasing the weights.
 
 | Endpoint | Response |
 | --- | --- |
@@ -67,7 +100,7 @@ Before serving requests, startup loads the models and runs one warm-up using one
 
 Open [the recording dashboard](http://127.0.0.1:8000/dashboard) on the server laptop. Each recording shows the transcript and intent as they become available. Play or download the **Original** WAV to hear what arrived from the ESP32, the **Filtered** WAV to hear what ASR received, and the **Reply** WAV to hear what the ESP32 plays. The reply text appears under the intent. The dashboard keeps the last 10 valid recordings in memory and clears them on restart. Access is limited to localhost.
 
-The **Intent model** dropdown at the top of the dashboard chooses which model classifies transcripts: **BamiBERT** or **TF-IDF + Logistic Regression**. Only the chosen model stays in memory. Switching unloads the current model first, then loads the new one in the background. The status shows a percentage and the current step, for example `Loading BamiBERT… 66% · Loading weights`. The dropdown is disabled until the load finishes, and the server refuses another switch with HTTP 409 until then. Transcripts that arrive during a load get no intent (`-1`). If a load fails, the error is shown, no model is loaded, and you can choose again. The choice lasts until restart, which loads `INTENT_DEFAULT_MODEL` again. Each recording shows which model produced its intent.
+The **Intent model** dropdown at the top of the dashboard chooses which model classifies transcripts: **RoBERTa v4 (ONNX INT8)** or **TF-IDF + Logistic Regression**. Only the chosen model stays in memory. Switching unloads the current model first, then loads the new one in the background. The status shows a percentage and the current step, for example `Loading RoBERTa v4 (ONNX INT8)… 76% · Loading weights`. The dropdown is disabled until the load finishes, and the server refuses another switch with HTTP 409 until then. Transcripts that arrive during a load get no intent (`-1`). If a load fails, the error is shown, no model is loaded, and you can choose again. The choice lasts until restart, which loads `INTENT_DEFAULT_MODEL` again. Each recording shows which model produced its intent.
 
 The **Device log** section shows the last 200 log lines the ESP32 sent over its WebSocket, with the receive time and the device IP. Each line starts with the device's uptime. Use it when the board runs on external power with no USB serial. The server also writes each line to its own log at INFO. Lines are kept in memory only and cleared on restart.
 
@@ -97,8 +130,8 @@ Process environment values override `.env`. Restart after changes.
 | `MODEL_DEVICE` | `auto` | `auto`, `cpu`, `cuda`, or `cuda:N` |
 | `MODEL_DTYPE` | `auto` | CUDA uses native BF16 when supported, otherwise FP16. Explicit CUDA choices are `bf16` and `fp16`. CPU defaults to FP32 and can explicitly use `bf16`. |
 | `INTENT_ENABLED` | `true` | Classify nonempty transcriptions. Set to `false` for transcription only. |
-| `INTENT_MODEL_ID` | `nguen2929/minimate_intent_classifier` | Hub ID or local BamiBERT classifier export |
-| `INTENT_DEFAULT_MODEL` | `bamibert` | Intent model loaded at startup: `bamibert` or `tfidf_lr` |
+| `INTENT_MODEL_DIR` | `models/hf_intent_v4` | Folder holding the RoBERTa v4 `config.json`, `tokenizer.json`, and `model_int8.onnx`. The default folder is downloaded on first start. |
+| `INTENT_DEFAULT_MODEL` | `roberta_v4` | Intent model loaded at startup: `roberta_v4` or `tfidf_lr` |
 | `INTENT_TFIDF_DIR` | `models/minimate_synthetic_v1` | Folder holding the TF-IDF `intent_pipeline.joblib` and `inference_config.json` |
 | `MAX_NEW_TOKENS` | `256` | Maximum generated tokens per utterance |
 | `SAMPLE_RATE`, `ASR_LANGUAGE` | `16000`, `Vietnamese` | Fixed ESP32 protocol settings |
@@ -143,7 +176,7 @@ A board that supports the timer sends the text `CAP focus` after connecting. Bef
 | `dừng`, `hủy`, `kết thúc` | `FOCUS stop` | `Đã hủy phiên tập trung.` |
 | `còn bao lâu` (check) | none | `Còn mười hai phút ba mươi giây nữa nhé.` |
 
-The longest session is one hour (`MAX_FOCUS_SECONDS`, mirrored by the sketch). A longer time, an unreadable time, or a command with no session to act on gets a spoken explanation and no command. The command text frame arrives **before** the reply audio, because the firmware treats the first plain intent frame as the end of the reply. With `asr-json`, the result's `focus` field holds the command that was sent, or null. Pause and resume work only when the intent model labels them `focus_session_control`. The TF-IDF model treats them as out of scope.
+The longest session is one hour (`MAX_FOCUS_SECONDS`, mirrored by the sketch). A longer time, an unreadable time, or a command with no session to act on gets a spoken explanation and no command. The command text frame arrives **before** the reply audio, because the firmware treats the first plain intent frame as the end of the reply. With `asr-json`, the result's `focus` field holds the command that was sent, or null. Pause and resume work only when the intent model labels them `focus_session_control`. RoBERTa v4 does. The TF-IDF model treats them as out of scope.
 
 ## WAV client and benchmark
 
@@ -183,6 +216,7 @@ Tests substitute the model during lifespan and exercise the real WebSocket handl
 - **CUDA unavailable or unexpected CPU selection.** Check driver visibility and the PyTorch CUDA probe above. Set `MODEL_DEVICE=cuda:0` to require a GPU. An unsupported explicit device or precision fails startup.
 - **Out of memory.** Allow VRAM for weights, model activations, token generation and the CUDA runtime. Check for duplicate workers and other GPU processes. Reduce the recording limit or token budget if inference exceeds available memory. Initialization failure aborts startup. A failed request logs its exception and returns an error on the same connection. The server keeps its configured device.
 - **CPU memory error while loading Qwen.** Set `MODEL_DEVICE=cpu` and `MODEL_DTYPE=bf16` in `.env` to load the original BF16 weights and roughly halve Qwen's weight memory versus FP32. CPU BF16 speed and operator support depend on your processor and PyTorch build. Startup runs warm-up with the selected dtype.
+- **Intent model download fails.** Startup stops if `models/hf_intent_v4` is incomplete and GitHub is unreachable, or if a downloaded file does not match its pinned SHA-256. Copy the three files from another machine or from `minimate_intent_v4/models/hf_intent_v4` in the `Hiepnguyen17/TTNT_MINIMATE` repo, or start with `INTENT_DEFAULT_MODEL=tfidf_lr`.
 - **Offline load failure.** Confirm the cache directory and file permissions. Repeat the download online to populate missing shards, configuration and processor assets before enabling offline mode.
 - **Distorted or unusually short text.** Check channel selection, endianness, I2S slot conversion, sample rate and token budget. The server transcribes complete utterances. It provides no interim text or voice activity detection. Its only noise reduction is the click filter and the low-frequency high-pass. Simultaneous clients share model capacity, so queues add latency.
 - **ESP32 returns unrelated words.** Set `LOG_LEVEL=DEBUG` and look for `PCM levels` after speaking. A zero `signal_rms` means the captured samples were flat. Check that the INMP441 L/R wiring matches `MIC_SLOT`. A large `clipped` count points to a saturated or misdecoded signal. Compare with the same phrase sent through the WAV client to check whether the problem follows ESP32 capture.
@@ -193,3 +227,9 @@ Tests substitute the model during lifespan and exercise the real WebSocket handl
 The server code uses the [MIT license](LICENSE). The fine-tune’s model card declares Apache-2.0. Its training dataset declares CC BY-NC-ND 4.0. Review the original terms and the model author’s commercial-use caveat for your deployment. Weights and dataset are distributed separately. [Model card](https://huggingface.co/duclvQ/qwen3-asr-1.7b-vimd-full) · [ViMD dataset card](https://huggingface.co/datasets/nguyendv02/ViMD_Dataset)
 
 Text to speech uses `piper-tts`, which is GPL-3.0-or-later. Running the server yourself is unaffected. If you distribute the server together with `piper-tts`, the combined work falls under the GPL. Set `TTS_ENABLED=false` and leave `piper-tts` out of the install for an MIT-only deployment. The default `vi_VN-vais1000-medium` voice is trained on VAIS-1000, which is CC BY 4.0, so credit it where you ship the voice. `vi_VN-vivos-x_low` is CC BY-NC-SA 4.0, and the `25hours_single` dataset license is unknown. [Piper](https://github.com/OHF-Voice/piper1-gpl) · [Voice model card](https://huggingface.co/rhasspy/piper-voices/blob/main/vi/vi_VN/vais1000/medium/MODEL_CARD)
+
+The RoBERTa v4 intent model comes from the `Hiepnguyen17/TTNT_MINIMATE` repo, which declares no license. Ask its author before redistributing the weights. The server downloads them at startup and does not include them.
+
+## Credits
+
+The default intent model, RoBERTa v4 (`hf_intent_v4`), was trained and exported to ONNX INT8 by GitHub user [@Hiepnguyen17](https://github.com/Hiepnguyen17). The repo [Hiepnguyen17/TTNT_MINIMATE](https://github.com/Hiepnguyen17/TTNT_MINIMATE) also holds a standalone MiniMate build with a Zipformer ASR, a joint intent and slot model (`minimate_joint_v3`), reminders, and a web monitor. This server uses only the intent model, from commit [`68a89c7`](https://github.com/Hiepnguyen17/TTNT_MINIMATE/tree/68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_intent_v4). The team project is [Artificial-Intelligence_MiniMate](https://github.com/24022943/Artificial-Intelligence_MiniMate), which includes this server and the ESP32 client as submodules.

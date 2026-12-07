@@ -109,7 +109,7 @@ def test_ids_come_from_labels_and_threshold_sends_no_intent(client, service, ws_
 def switcher(service, tmp_path, monkeypatch):
     (tmp_path / "inference_config.json").write_text("{}")
     settings = SimpleNamespace(
-        intent_enabled=True, intent_model_id="hub/model", intent_tfidf_dir=str(tmp_path)
+        intent_enabled=True, intent_model_dir="models/v4", intent_tfidf_dir=str(tmp_path)
     )
     release = threading.Event()
     loaded = []
@@ -123,9 +123,9 @@ def switcher(service, tmp_path, monkeypatch):
 
         return load
 
-    monkeypatch.setattr(IntentClassifier, "load", fake_load("bamibert", None))
+    monkeypatch.setattr(IntentClassifier, "load", fake_load("roberta_v4", None))
     monkeypatch.setattr(TfidfIntentClassifier, "load", fake_load("tfidf_lr", 0.4))
-    switcher = IntentSwitcher(settings, classifier=Mock(), active="bamibert")
+    switcher = IntentSwitcher(settings, classifier=Mock(), active="roberta_v4")
     service.intents = switcher
     return SimpleNamespace(switcher=switcher, release=release, loaded=loaded)
 
@@ -140,8 +140,8 @@ def wait_until_idle(switcher):
 
 def test_dashboard_switch_unloads_blocks_and_reports_progress(client, switcher):
     page = client.get("/dashboard/intent-model").json()
-    assert page["active"] == "bamibert"
-    assert [option["key"] for option in page["options"]] == ["bamibert", "tfidf_lr"]
+    assert page["active"] == "roberta_v4"
+    assert [option["key"] for option in page["options"]] == ["roberta_v4", "tfidf_lr"]
     assert all(option["available"] for option in page["options"])
 
     post = client.post("/dashboard/intent-model", json={"model": "tfidf_lr"})
@@ -154,7 +154,7 @@ def test_dashboard_switch_unloads_blocks_and_reports_progress(client, switcher):
     # The previous model is gone before the new one finishes loading.
     assert status == {**status, "active": None, "loading": "tfidf_lr", "stage": "Loading weights"}
     assert switcher.switcher.current() == (None, None)
-    blocked = client.post("/dashboard/intent-model", json={"model": "bamibert"})
+    blocked = client.post("/dashboard/intent-model", json={"model": "roberta_v4"})
     assert blocked.status_code == 409
 
     switcher.release.set()
@@ -178,9 +178,9 @@ def test_failed_switch_reports_error_and_allows_retry(client, switcher, monkeypa
     assert status["active"] is None
     assert status["error"] == "Could not load TF-IDF + Logistic Regression: disk gone"
     switcher.release.set()
-    assert client.post("/dashboard/intent-model", json={"model": "bamibert"}).status_code == 202
+    assert client.post("/dashboard/intent-model", json={"model": "roberta_v4"}).status_code == 202
     wait_until_idle(switcher.switcher)
-    assert client.get("/dashboard/intent-model").json()["active"] == "bamibert"
+    assert client.get("/dashboard/intent-model").json()["active"] == "roberta_v4"
 
 
 def test_switch_requests_are_validated(client, switcher):

@@ -11,8 +11,8 @@ import requests
 from fastapi.testclient import TestClient
 from huggingface_hub.errors import OfflineModeIsEnabled
 
-from app.checkpoint import ASR_PATTERNS, checkpoint, intent_checkpoint, latest_snapshot
-from app.config import INTENT_MODEL_ID, MODEL_ID
+from app.checkpoint import ASR_PATTERNS, checkpoint, latest_snapshot
+from app.config import INTENT_MODEL_DIR, MODEL_ID
 from app.intent import IntentClassifier
 from app.main import app
 
@@ -85,18 +85,6 @@ def test_hub_config_errors_abort(hub, status):
     hub.download.assert_not_called()
 
 
-def test_intent_checkpoint(hub, tmp_path):
-    assert intent_checkpoint(str(tmp_path)) == str(tmp_path)
-    hub.info.assert_not_called()
-    assert intent_checkpoint(INTENT_MODEL_ID) == str(hub.path)
-    args = hub.download.call_args.kwargs
-    assert args["repo_id"] == INTENT_MODEL_ID and "revision" not in args
-    for name in ("config.json", "model.safetensors", "tokenizer.json", "special_tokens_map.json"):
-        assert any(fnmatch(name, pattern) for pattern in args["allow_patterns"])
-    for name in ("training_args.bin", "bamibert-intents-finetune.ipynb"):
-        assert not any(fnmatch(name, pattern) for pattern in args["allow_patterns"])
-
-
 def test_quantized_config(tmp_path):
     (tmp_path / "config.json").write_text('{"model_type":"qwen3_asr","quantization_config":{}}')
     (tmp_path / "model.safetensors").touch()
@@ -139,7 +127,7 @@ def test_original_loader(monkeypatch, tmp_path, enabled, ws_reply):
         assert model.transcribe.call_count == 3
     if enabled:
         load_intent.assert_called_once()
-        assert load_intent.call_args.args[0] == INTENT_MODEL_ID
+        assert load_intent.call_args.args[0] == INTENT_MODEL_DIR
         assert load_intent.return_value.classify.call_count == 3
     else:
         load_intent.assert_not_called()

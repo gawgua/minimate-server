@@ -1,87 +1,130 @@
+import hashlib
+import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
-from app.intent import IntentClassifier
+from app import intent
+from app.intent import INTENT_MAX_TOKENS, IntentClassifier, fetch_intent_v4
 
 
 @pytest.fixture
 def export(monkeypatch, tmp_path):
-    config = SimpleNamespace(
-        id2label={0: "greeting", 1: "weather"},
-        num_labels=2,
-        problem_type="single_label_classification",
-        max_position_embeddings=2050,
-        pad_token_id=1,
-    )
-    model = Mock(config=config)
-    model.to.return_value.eval.return_value = model
-    tokenizer = Mock(model_max_length=4096, return_value={"input_ids": object()})
-    info = {"missing_keys": [], "mismatched_keys": []}
-    load_model = Mock(return_value=(model, info))
-    load_tokenizer = Mock(return_value=tokenizer)
-    monkeypatch.setitem(
-        sys.modules,
-        "transformers",
-        SimpleNamespace(
-            AutoModelForSequenceClassification=SimpleNamespace(from_pretrained=load_model),
-            AutoTokenizer=SimpleNamespace(from_pretrained=load_tokenizer),
-        ),
-    )
+    config = {"id2label": {"0": "greeting", "1": "weather"}}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    session = Mock()
+    session.get_inputs.return_value = [
+        SimpleNamespace(name="input_ids"),
+        SimpleNamespace(name="attention_mask"),
+    ]
+    session.get_outputs.return_value = [SimpleNamespace(shape=["batch", 2])]
+    session.run.return_value = [np.array([[0.0, np.log(4.0)]], dtype=np.float32)]
+    tokenizer = Mock()
+    tokenizer.encode.return_value = SimpleNamespace(ids=[0, 7, 2], attention_mask=[1, 1, 1])
+    ort = SimpleNamespace(SessionOptions=Mock(), InferenceSession=Mock(return_value=session))
+    tokenizers = SimpleNamespace(Tokenizer=SimpleNamespace(from_file=Mock(return_value=tokenizer)))
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+    monkeypatch.setitem(sys.modules, "tokenizers", tokenizers)
     return SimpleNamespace(
-        path=str(tmp_path),
-        model=model,
-        tokenizer=tokenizer,
-        load_model=load_model,
-        load_tokenizer=load_tokenizer,
-        info=info,
+        path=str(tmp_path), config=config, session=session, tokenizer=tokenizer, ort=ort
     )
 
 
 def test_load_and_score(export):
     classifier = IntentClassifier.load(export.path)
-    export.load_model.assert_called_once_with(
-        export.path, trust_remote_code=False, output_loading_info=True
-    )
-    export.load_tokenizer.assert_called_once_with(export.path, trust_remote_code=False)
-    export.model.to.assert_called_once_with("cpu")
-    export.model.to.return_value.eval.assert_called_once()
+    assert classifier.threshold is None
+    export.tokenizer.enable_truncation.assert_called_once_with(max_length=INTENT_MAX_TOKENS)
+    args = export.ort.InferenceSession.call_args
+    assert args.args[0].endswith("model_int8.onnx")
+    assert args.kwargs["providers"] == ["CPUExecutionProvider"]
 
-    probabilities = export.model.return_value.logits.float.return_value.softmax
-    top = probabilities.return_value.max
-    top.return_value = Mock(item=Mock(return_value=0.8)), Mock(item=Mock(return_value=1))
-    assert classifier.classify("Trời mưa không?") == {"id": 1, "label": "weather", "score": 0.8}
-    probabilities.assert_called_once_with(dim=-1)
-    top.assert_called_once_with(dim=-1)
-    export.tokenizer.assert_called_once_with(
-        "Trời mưa không?", return_tensors="pt", truncation=True, max_length=2048
-    )
-    export.model.assert_called_once_with(**export.tokenizer.return_value)
+    result = classifier.classify("Trời mưa không?")
+    assert result["id"] == 1 and result["label"] == "weather"
+    assert result["score"] == pytest.approx(0.8)
+    export.tokenizer.encode.assert_called_once_with("Trời mưa không?")
+    feeds = export.session.run.call_args.args[1]
+    assert feeds["input_ids"].tolist() == [[0, 7, 2]] and feeds["input_ids"].dtype == np.int64
+    assert feeds["attention_mask"].tolist() == [[1, 1, 1]]
 
 
-@pytest.mark.parametrize("labels", [{0: "greeting"}, {0: "LABEL_0", 1: "LABEL_1"}])
-def test_reject_invalid_labels(export, labels):
-    export.model.config.id2label = labels
+@pytest.mark.parametrize(
+    "labels", [{"0": "greeting"}, {"0": "LABEL_0", "1": "LABEL_1"}, {"0": "a", "1": "a"}]
+)
+def test_reject_invalid_labels(export, tmp_path, labels):
+    (tmp_path / "config.json").write_text(json.dumps({"id2label": labels}))
     with pytest.raises(ValueError, match="id2label"):
         IntentClassifier.load(export.path)
 
 
-def test_reject_missing_classifier_weights(export):
-    export.info["missing_keys"] = ["classifier.out_proj.weight"]
-    with pytest.raises(ValueError, match="missing trained weights"):
+def test_reject_mismatched_onnx(export):
+    export.session.get_outputs.return_value = [SimpleNamespace(shape=["batch", 7])]
+    with pytest.raises(ValueError, match="does not match"):
         IntentClassifier.load(export.path)
 
 
-def test_clarify_threshold_from_config(export):
-    assert IntentClassifier.load(export.path).threshold is None
-    export.model.config.clarify_threshold = 0.55
-    assert IntentClassifier.load(export.path).threshold == 0.55
+def test_non_finite_score(export):
+    export.session.run.return_value = [np.array([[np.nan, 0.0]])]
+    with pytest.raises(ValueError, match="non-finite"):
+        IntentClassifier.load(export.path).classify("x")
 
 
-@pytest.mark.parametrize("threshold", [1.5, -0.1, "0.5", True])
-def test_reject_invalid_clarify_threshold(export, threshold):
-    export.model.config.clarify_threshold = threshold
-    with pytest.raises(ValueError, match="clarify_threshold"):
-        IntentClassifier.load(export.path)
+def fake_files(monkeypatch, files):
+    monkeypatch.setattr(
+        intent,
+        "INTENT_V4_FILES",
+        {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
+    )
+    opened = []
+
+    class Response:
+        def __init__(self, url):
+            self.data = files[url.rsplit("/", 1)[1]]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return self.data
+
+    def fake_urlopen(url, timeout):
+        opened.append(url)
+        return Response(url)
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    return opened
+
+
+def test_fetch_downloads_only_missing_files(monkeypatch, tmp_path):
+    files = {"config.json": b"{}", "model_int8.onnx": b"weights"}
+    opened = fake_files(monkeypatch, files)
+    directory = tmp_path / "v4"
+    directory.mkdir()
+    (directory / "config.json").write_bytes(b"{}")
+    fetch_intent_v4(directory)
+    assert opened == [intent.INTENT_V4_URL + "model_int8.onnx"]
+    assert (directory / "model_int8.onnx").read_bytes() == b"weights"
+    assert not list(directory.glob("*.part"))
+
+
+def test_fetch_rejects_checksum_mismatch(monkeypatch, tmp_path):
+    fake_files(monkeypatch, {"model_int8.onnx": b"weights"})
+    monkeypatch.setitem(intent.INTENT_V4_FILES, "model_int8.onnx", "0" * 64)
+    with pytest.raises(ValueError, match="SHA-256"):
+        fetch_intent_v4(tmp_path)
+    assert not (tmp_path / "model_int8.onnx").exists()
+
+
+def test_only_default_dir_downloads(export, monkeypatch):
+    fetch = Mock()
+    monkeypatch.setattr(intent, "fetch_intent_v4", fetch)
+    IntentClassifier.load(export.path)
+    fetch.assert_not_called()
+    monkeypatch.setattr("app.config.INTENT_MODEL_DIR", export.path)
+    IntentClassifier.load(export.path)
+    fetch.assert_called_once()

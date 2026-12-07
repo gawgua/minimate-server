@@ -39,7 +39,7 @@ def test_dashboard_pairs_original_pcm_and_transcript(client, service, ws_reply, 
     assert history.headers["cache-control"] == "no-store"
     (clip,) = history.json()
     assert clip["result"]["text"] == "Xin chào"
-    assert clip["result"]["intent"] == {**intent, "model": "bamibert", "accepted": True}
+    assert clip["result"]["intent"] == {**intent, "model": "roberta_v4", "accepted": True}
     assert "intent_id" not in clip["result"]
     assert clip["duration"] == 0.4
     assert clip["has_reply"] and clip["result"]["reply"]["text"] == REPLIES["check_focus_session"]

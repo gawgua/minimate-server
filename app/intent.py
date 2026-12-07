@@ -16,78 +16,102 @@ def no_progress(fraction: float, stage: str):
     pass
 
 
+# The teammate's hf_intent_v4 export (RoBERTa, ONNX INT8) in Hiepnguyen17/TTNT_MINIMATE.
+INTENT_V4_URL = (
+    "https://raw.githubusercontent.com/Hiepnguyen17/TTNT_MINIMATE/"
+    "68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_intent_v4/models/hf_intent_v4/"
+)
+INTENT_V4_FILES = {
+    "config.json": "e47ca6401aad8625466e1d837fc73c5b26d894b18f7728121467631cd493d659",
+    "tokenizer.json": "c171aa7506ea2696f46489e6b44f08d180136aaa8ffbf0c1cc3cd5a97b61cd65",
+    "model_int8.onnx": "150c7d95e39d0c400777cc3e488fa835ed557aec42eebec23ba41b282ee7a929",
+}
+# The model was trained and validated with 64-token inputs.
+INTENT_MAX_TOKENS = 64
+
+
+def fetch_intent_v4(directory: Path, progress=no_progress):
+    """Download the pinned hf_intent_v4 files that are missing, checking each SHA-256."""
+    import urllib.request
+
+    missing = [name for name in INTENT_V4_FILES if not (directory / name).is_file()]
+    directory.mkdir(parents=True, exist_ok=True)
+    for done, name in enumerate(missing):
+        progress(0.6 * done / len(missing), f"Downloading {name}")
+        log.info("Downloading %s%s", INTENT_V4_URL, name)
+        with urllib.request.urlopen(INTENT_V4_URL + name, timeout=60) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != INTENT_V4_FILES[name]:
+            raise ValueError(f"Downloaded {name} does not match its pinned SHA-256")
+        part = directory / f"{name}.part"
+        part.write_bytes(data)
+        part.replace(directory / name)
+
+
 class IntentClassifier:
-    """Fine-tuned BamiBERT on CPU.
+    """The team's RoBERTa intent model (hf_intent_v4), ONNX INT8 on CPU. No threshold."""
 
-    An optional clarify_threshold in config.json, picked on validation during training, makes
-    predictions below it send no intent. Without it, every prediction is used.
-    """
+    threshold = None
 
-    def __init__(self, model, tokenizer):
-        config = model.config
-        threshold = getattr(config, "clarify_threshold", None)
-        if threshold is not None and (
-            isinstance(threshold, bool)
-            or not isinstance(threshold, int | float)
-            or not 0 <= threshold <= 1
-        ):
-            raise ValueError("clarify_threshold in the intent config must be between 0 and 1")
-        self.threshold = threshold
-        labels = config.id2label
-        if config.num_labels < 2 or set(labels or {}) != set(range(config.num_labels)):
-            raise ValueError("Intent model must provide an id2label entry for each class")
-        if (
-            any(
-                not isinstance(label, str) or not label.strip() or label == f"LABEL_{index}"
-                for index, label in labels.items()
-            )
-            or len(set(labels.values())) != config.num_labels
-        ):
-            raise ValueError("Intent model must provide distinct intent names in id2label")
-        if config.problem_type not in {None, "single_label_classification"}:
-            raise ValueError("Intent model must be a single-label classifier")
-
-        # RoBERTa starts non-padding position IDs immediately after pad_token_id.
-        model_limit = config.max_position_embeddings - config.pad_token_id - 1
-        self.max_length = min(tokenizer.model_max_length, model_limit)
-        self.model = model
+    def __init__(self, session, tokenizer, labels: dict[int, str]):
+        self.session = session
         self.tokenizer = tokenizer
         self.labels = labels
 
     @classmethod
-    def load(cls, model_id: str, progress=no_progress):
-        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    def load(cls, model_dir: str, progress=no_progress):
+        import onnxruntime
+        from tokenizers import Tokenizer
 
-        from .checkpoint import intent_checkpoint
+        from .config import INTENT_MODEL_DIR
 
-        progress(0.0, "Checking for updates")
-        # Resolve one commit so the tokenizer and weights always come from the same revision.
-        model_id = intent_checkpoint(
-            model_id, progress=lambda done: progress(0.6 * done, "Downloading files")
+        directory = Path(model_dir).expanduser()
+        if directory == Path(INTENT_MODEL_DIR):
+            fetch_intent_v4(directory, progress)
+        progress(0.6, "Reading config")
+        config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
+        labels = {int(index): label for index, label in (config.get("id2label") or {}).items()}
+        if len(labels) < 2 or set(labels) != set(range(len(labels))):
+            raise ValueError("Intent model must provide an id2label entry for each class")
+        if any(
+            not isinstance(label, str) or not label.strip() or label == f"LABEL_{index}"
+            for index, label in labels.items()
+        ) or len(set(labels.values())) != len(labels):
+            raise ValueError("Intent model must provide distinct intent names in id2label")
+        progress(0.7, "Loading tokenizer")
+        tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
+        tokenizer.enable_truncation(max_length=INTENT_MAX_TOKENS)
+        progress(0.8, "Loading weights")
+        options = onnxruntime.SessionOptions()
+        options.inter_op_num_threads = 1
+        session = onnxruntime.InferenceSession(
+            str(directory / "model_int8.onnx"),
+            sess_options=options,
+            providers=["CPUExecutionProvider"],
         )
-        progress(0.6, "Loading tokenizer")
-        tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=False)
-        progress(0.7, "Loading weights")
-        model, loading_info = AutoModelForSequenceClassification.from_pretrained(
-            model_id, trust_remote_code=False, output_loading_info=True
-        )
-        if loading_info["missing_keys"] or loading_info["mismatched_keys"]:
-            raise ValueError(
-                "Intent checkpoint is missing trained weights or has incompatible shapes"
-            )
-        return cls(model.to("cpu").eval(), tokenizer)
+        inputs = [item.name for item in session.get_inputs()]
+        if inputs != ["input_ids", "attention_mask"] or session.get_outputs()[0].shape[-1] != len(
+            labels
+        ):
+            raise ValueError("Intent ONNX model does not match its config")
+        return cls(session, tokenizer, labels)
 
     def classify(self, text: str) -> dict[str, int | str | float]:
-        inputs = self.tokenizer(
-            text, return_tensors="pt", truncation=True, max_length=self.max_length
-        )
-        logits = self.model(**inputs).logits
-        score, index = logits.float().softmax(dim=-1).max(dim=-1)
-        confidence = score.item()
+        import numpy as np
+
+        encoding = self.tokenizer.encode(text)
+        feeds = {
+            "input_ids": np.asarray([encoding.ids], dtype=np.int64),
+            "attention_mask": np.asarray([encoding.attention_mask], dtype=np.int64),
+        }
+        logits = np.asarray(self.session.run(None, feeds)[0][0], dtype=np.float64)
+        probabilities = np.exp(logits - logits.max())
+        probabilities /= probabilities.sum()
+        index = int(probabilities.argmax())
+        confidence = float(probabilities[index])
         if not math.isfinite(confidence):
             raise ValueError("Intent classifier produced a non-finite score")
-        label_id = index.item()
-        return {"id": label_id, "label": self.labels[label_id], "score": confidence}
+        return {"id": index, "label": self.labels[index], "score": confidence}
 
 
 def tfidf_normalize(text: str) -> str:
