@@ -10,6 +10,11 @@ __pycache__/
 *.bin
 *.wav
 *.csv
+# Runtime SQLite database (reminders).
+data/
+*.db
+*.db-wal
+*.db-shm
 models/*
 # The team's TF-IDF pipeline is not published online, so it lives in the repo.
 !models/minimate_synthetic_v1/

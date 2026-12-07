@@ -204,6 +204,8 @@
     let reply = [];
     let replyBytes = 0;
     let replyDropped = 0;
+    let acceptingRemind = false;  // Between the server's `REMIND <id>` and `REMIND END`.
+    let remindId = 0;
     let resultFace = "idle";
     let resultSince = 0;
     let audio = null;
@@ -264,6 +266,7 @@
       socket = ws;
       ws.onopen = () => {
         connected = true;
+        ws.send("CAP remind");  // The server may push due reminders.
         deviceLog("ASR connected. Press the button or enter r to record, s to stop.");
       };
       ws.onclose = () => {
@@ -273,6 +276,7 @@
           if (state === "recording" || state === "waiting") showResult("error");
         }
         connected = false;
+        acceptingRemind = false;
         resetRecording();
         setTimeout(connect, RECONNECT_MS);
       };
@@ -288,14 +292,39 @@
     }
 
     function onAudio(data) {
-      if (state !== "waiting") return;
+      if (state !== "waiting" && !acceptingRemind) return;
       const kept = Math.min(data.byteLength, REPLY_MAX_BYTES - replyBytes);
       if (kept > 0) reply.push(new Uint8Array(data, 0, kept));
       replyBytes += kept;
       replyDropped += data.byteLength - kept;
     }
 
+    // A due reminder: `REMIND <id>`, its audio, then `REMIND END`. Only taken while idle.
+    function onRemind(arg) {
+      if (arg !== "END") {
+        if (state !== "idle" || acceptingRemind) return socket.send(`REMIND BUSY ${arg}`);
+        acceptingRemind = true;
+        remindId = Number(arg);
+        reply = [];
+        replyBytes = 0;
+        replyDropped = 0;
+        return;
+      }
+      if (!acceptingRemind) return;
+      acceptingRemind = false;
+      if (state !== "idle") {
+        deviceLog(`Reminder ${remindId} arrived while busy. The server will retry.`);
+        return socket.send(`REMIND BUSY ${remindId}`);
+      }
+      deviceLog(`Reminder ${remindId}`);
+      socket.send(`REMIND OK ${remindId}`);
+      showResult("speaking");
+      if (replyBytes >= 2) startPlayback();
+    }
+
     function onText(text) {
+      const remind = /^REMIND (\d+|END)$/.exec(text);
+      if (remind) return onRemind(remind[1]);
       if (/^[0-6]$/.test(text)) {
         const intent = Number(text);
         deviceLog(`Intent ${intent}: ${INTENT_NAMES[intent]}`);
@@ -415,6 +444,11 @@
         showResult("error");
         return resetConnection();
       }
+      if (acceptingRemind) {
+        // A recording started while a reminder was arriving. The reply needs the buffer.
+        acceptingRemind = false;
+        socket.send(`REMIND BUSY ${remindId}`);
+      }
       socket.send("END");
       waitingSince = performance.now();
       reply = [];
@@ -431,6 +465,8 @@
 
     // ---- Speaker ----
     function startPlayback() {
+      if (!audio) audio = new AudioContext();  // A reminder can arrive before any recording.
+      audio.resume();
       const bytes = new Uint8Array(replyBytes - (replyBytes % 2));
       let offset = 0;
       for (const chunk of reply) {

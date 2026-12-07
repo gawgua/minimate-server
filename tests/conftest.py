@@ -67,9 +67,17 @@ def clean_env(monkeypatch, tmp_path):
         "INTENT_MODEL_DIR",
         "TTS_ENABLED",
         "TTS_VOICE",
+        "DB_PATH",
+        "INTENT_JOINT_DIR",
+        "TIMEZONE",
     ]:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+
+    def no_network(*args, **kwargs):
+        raise RuntimeError("Tests must not download anything")
+
+    monkeypatch.setattr("urllib.request.urlopen", no_network)
     monkeypatch.setattr(TTSService, "load", classmethod(lambda cls, voice: cls(FakeVoice())))
 
 

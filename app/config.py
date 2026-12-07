@@ -4,13 +4,17 @@ import os
 import re
 from dataclasses import dataclass
 from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
 
 MODEL_ID = "duclvQ/qwen3-asr-1.7b-vimd-full"
 INTENT_MODEL_DIR = "models/hf_intent_v4"
 INTENT_TFIDF_DIR = "models/minimate_synthetic_v1"
-INTENT_MODELS = ("roberta_v4", "tfidf_lr")
+INTENT_JOINT_DIR = "models/hf_joint_v3"
+INTENT_MODELS = ("roberta_v4", "joint_v3", "tfidf_lr")
+DB_PATH = "data/minimate.db"
+TIMEZONE = "Asia/Ho_Chi_Minh"
 RATE = 16000
 TTS_VOICE = "vi_VN-vais1000-medium"
 # Piper voice names: <lang>_<REGION>-<dataset>-<quality>, e.g. vi_VN-vais1000-medium.
@@ -37,6 +41,9 @@ class Settings:
     intent_tfidf_dir: str
     tts_enabled: bool = True
     tts_voice: str = TTS_VOICE
+    db_path: str = DB_PATH
+    intent_joint_dir: str = INTENT_JOINT_DIR
+    timezone: str = TIMEZONE
 
     @classmethod
     def load(cls):
@@ -79,6 +86,17 @@ class Settings:
         tts_voice = env("TTS_VOICE", TTS_VOICE).strip()
         if not VOICE_NAME.fullmatch(tts_voice) and not tts_voice.endswith(".onnx"):
             raise ValueError("TTS_VOICE must be a Piper voice name or a local .onnx file")
+        db_path = os.path.expanduser(env("DB_PATH", DB_PATH).strip())
+        if not db_path:
+            raise ValueError("DB_PATH must be set")
+        intent_joint_dir = os.path.expanduser(env("INTENT_JOINT_DIR", INTENT_JOINT_DIR).strip())
+        if intent_enabled == "true" and not intent_joint_dir:
+            raise ValueError("INTENT_JOINT_DIR must be set when intent classification is enabled")
+        timezone = env("TIMEZONE", TIMEZONE).strip()
+        try:
+            ZoneInfo(timezone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ValueError(f"TIMEZONE is not a known time zone: {timezone}") from None
         return cls(
             env("MODEL_ID", MODEL_ID),
             env("MODEL_DEVICE", "auto"),
@@ -96,4 +114,7 @@ class Settings:
             intent_tfidf_dir,
             tts_enabled == "true",
             os.path.expanduser(tts_voice),
+            db_path,
+            intent_joint_dir,
+            timezone,
         )

@@ -24,6 +24,9 @@ def test_defaults():
     assert settings.device == settings.dtype == "auto"
     assert settings.intent_enabled and settings.intent_model_dir == INTENT_MODEL_DIR
     assert settings.highpass_hz == 100
+    assert settings.db_path == "data/minimate.db"
+    assert settings.intent_default_model == "roberta_v4"
+    assert settings.timezone == "Asia/Ho_Chi_Minh"
 
 
 @pytest.mark.parametrize(
@@ -38,6 +41,7 @@ def test_defaults():
         ("INTENT_MODEL_DIR", ""),
         ("HIGHPASS_HZ", "-1"),
         ("HIGHPASS_HZ", "301"),
+        ("DB_PATH", " "),
     ],
 )
 def test_invalid_env(monkeypatch, key, value):

@@ -152,6 +152,11 @@ class ASRService:
                         "model": model_key,
                         "accepted": accepted,
                     }
+                    # Joint v3 also says what to do and which words carry the task and time.
+                    if "sub_action" in prediction:
+                        response["intent"]["sub_action"] = prediction["sub_action"]
+                        response["intent"]["sub_score"] = prediction["sub_score"]
+                        response["intent"]["slots"] = prediction["slots"]
                 except Exception:
                     log.exception("Intent classification failed")
             elif text and self.intents.loading:

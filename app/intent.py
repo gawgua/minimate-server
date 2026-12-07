@@ -30,22 +30,44 @@ INTENT_V4_FILES = {
 INTENT_MAX_TOKENS = 64
 
 
-def fetch_intent_v4(directory: Path, progress=no_progress):
-    """Download the pinned hf_intent_v4 files that are missing, checking each SHA-256."""
+def fetch_files(directory: Path, url: str, files: dict[str, str], progress=no_progress):
+    """Download the pinned files that are missing from directory, checking each SHA-256."""
     import urllib.request
 
-    missing = [name for name in INTENT_V4_FILES if not (directory / name).is_file()]
+    missing = [name for name in files if not (directory / name).is_file()]
     directory.mkdir(parents=True, exist_ok=True)
     for done, name in enumerate(missing):
         progress(0.6 * done / len(missing), f"Downloading {name}")
-        log.info("Downloading %s%s", INTENT_V4_URL, name)
-        with urllib.request.urlopen(INTENT_V4_URL + name, timeout=60) as response:
+        log.info("Downloading %s%s", url, name)
+        with urllib.request.urlopen(url + name, timeout=60) as response:
             data = response.read()
-        if hashlib.sha256(data).hexdigest() != INTENT_V4_FILES[name]:
+        if hashlib.sha256(data).hexdigest() != files[name]:
             raise ValueError(f"Downloaded {name} does not match its pinned SHA-256")
         part = directory / f"{name}.part"
         part.write_bytes(data)
         part.replace(directory / name)
+
+
+def fetch_intent_v4(directory: Path, progress=no_progress):
+    fetch_files(directory, INTENT_V4_URL, INTENT_V4_FILES, progress)
+
+
+def onnx_session(path: Path):
+    import onnxruntime
+
+    options = onnxruntime.SessionOptions()
+    options.inter_op_num_threads = 1
+    return onnxruntime.InferenceSession(
+        str(path), sess_options=options, providers=["CPUExecutionProvider"]
+    )
+
+
+def softmax(logits):
+    import numpy as np
+
+    logits = np.asarray(logits, dtype=np.float64)
+    probabilities = np.exp(logits - logits.max())
+    return probabilities / probabilities.sum()
 
 
 class IntentClassifier:
@@ -60,7 +82,6 @@ class IntentClassifier:
 
     @classmethod
     def load(cls, model_dir: str, progress=no_progress):
-        import onnxruntime
         from tokenizers import Tokenizer
 
         from .config import INTENT_MODEL_DIR
@@ -82,13 +103,7 @@ class IntentClassifier:
         tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
         tokenizer.enable_truncation(max_length=INTENT_MAX_TOKENS)
         progress(0.8, "Loading weights")
-        options = onnxruntime.SessionOptions()
-        options.inter_op_num_threads = 1
-        session = onnxruntime.InferenceSession(
-            str(directory / "model_int8.onnx"),
-            sess_options=options,
-            providers=["CPUExecutionProvider"],
-        )
+        session = onnx_session(directory / "model_int8.onnx")
         inputs = [item.name for item in session.get_inputs()]
         if inputs != ["input_ids", "attention_mask"] or session.get_outputs()[0].shape[-1] != len(
             labels
@@ -104,14 +119,137 @@ class IntentClassifier:
             "input_ids": np.asarray([encoding.ids], dtype=np.int64),
             "attention_mask": np.asarray([encoding.attention_mask], dtype=np.int64),
         }
-        logits = np.asarray(self.session.run(None, feeds)[0][0], dtype=np.float64)
-        probabilities = np.exp(logits - logits.max())
-        probabilities /= probabilities.sum()
+        probabilities = softmax(self.session.run(None, feeds)[0][0])
         index = int(probabilities.argmax())
         confidence = float(probabilities[index])
         if not math.isfinite(confidence):
             raise ValueError("Intent classifier produced a non-finite score")
         return {"id": index, "label": self.labels[index], "score": confidence}
+
+
+# The teammate's 3-head hf_joint_v3 export (intent, sub-action, slot BIO), ONNX INT8.
+JOINT_V3_URL = (
+    "https://raw.githubusercontent.com/Hiepnguyen17/TTNT_MINIMATE/"
+    "68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_joint_v3/models/hf_joint_v3/"
+)
+JOINT_V3_FILES = {
+    "joint_config.json": "ff1232f4fca27a65dfa2771a0026380bf51435dfe5101fa4fb6a3856268b6059",
+    "tokenizer.json": "c171aa7506ea2696f46489e6b44f08d180136aaa8ffbf0c1cc3cd5a97b61cd65",
+    "joint_model_int8.onnx": "4e4abadb168b320f1dc20a101fe133f588112527286c66bc2598641e8352e3d6",
+}
+# The model sees words, not raw text: the same split as its training code (nlu_joint.py).
+JOINT_WORDS = re.compile(r"\d{1,2}[:/hH]\d{1,2}(?:/\d{2,4})?|\d+[hHpP]\b|\w+|[^\w\s]")
+
+
+def fetch_joint_v3(directory: Path, progress=no_progress):
+    fetch_files(directory, JOINT_V3_URL, JOINT_V3_FILES, progress)
+
+
+def bio_spans(words: list[str], tags: list[str]) -> list[list[str]]:
+    """Joins B-/I- word tags into [entity, text] spans. A stray I- starts a new span."""
+    spans, label, start = [], None, 0
+    for i, tag in enumerate([*tags, "O"]):
+        kind = tag[2:] if tag[:2] in ("B-", "I-") else None
+        if label is not None and (kind != label or tag.startswith("B-")):
+            spans.append([label, " ".join(words[start:i])])
+            label = None
+        if kind is not None and label is None:
+            label, start = kind, i
+    return spans
+
+
+def distinct_names(names, what: str) -> list[str]:
+    names = list(names or ())
+    if not names or any(not isinstance(n, str) or not n.strip() for n in names):
+        raise ValueError(f"Joint model config must name every {what}")
+    if len(set(names)) != len(names):
+        raise ValueError(f"Joint model config has duplicate {what} names")
+    return names
+
+
+class JointIntentClassifier:
+    """The team's 3-head Joint v3 model: intent, sub-action and word-level slots. No threshold."""
+
+    threshold = None
+
+    def __init__(self, session, tokenizer, intents, sub_actions, slot_tags):
+        self.session = session
+        self.tokenizer = tokenizer
+        self.intents = intents
+        self.sub_actions = sub_actions
+        self.slot_tags = slot_tags
+
+    @classmethod
+    def load(cls, model_dir: str, progress=no_progress):
+        from tokenizers import Tokenizer
+
+        from .config import INTENT_JOINT_DIR
+
+        directory = Path(model_dir).expanduser()
+        if directory == Path(INTENT_JOINT_DIR):
+            fetch_joint_v3(directory, progress)
+        progress(0.6, "Reading config")
+        config = json.loads((directory / "joint_config.json").read_text(encoding="utf-8"))
+        intents = distinct_names(config.get("intent_labels"), "intent")
+        sub_actions = distinct_names(config.get("sub_action_labels"), "sub-action")
+        slot_tags = distinct_names(config.get("slot_labels"), "slot tag")
+        if "O" not in slot_tags or any(
+            t != "O" and not t.startswith(("B-", "I-")) for t in slot_tags
+        ):
+            raise ValueError("Joint model slot tags must be O, B-* or I-*")
+        progress(0.7, "Loading tokenizer")
+        tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
+        tokenizer.enable_truncation(max_length=int(config.get("max_length", INTENT_MAX_TOKENS)))
+        progress(0.8, "Loading weights")
+        session = onnx_session(directory / "joint_model_int8.onnx")
+        inputs = [item.name for item in session.get_inputs()]
+        widths = [output.shape[-1] for output in session.get_outputs()]
+        if inputs != ["input_ids", "attention_mask"] or widths != [
+            len(intents),
+            len(sub_actions),
+            len(slot_tags),
+        ]:
+            raise ValueError("Joint ONNX model does not match its config")
+        return cls(session, tokenizer, intents, sub_actions, slot_tags)
+
+    def classify(self, text: str) -> dict:
+        import numpy as np
+
+        words = JOINT_WORDS.findall(unicodedata.normalize("NFC", text).strip())
+        if not words:
+            return {
+                "label": "out_of_scope",
+                "score": 0.0,
+                "sub_action": None,
+                "sub_score": 0.0,
+                "slots": [],
+            }
+        encoding = self.tokenizer.encode(words, is_pretokenized=True)
+        feeds = {
+            "input_ids": np.asarray([encoding.ids], dtype=np.int64),
+            "attention_mask": np.asarray([encoding.attention_mask], dtype=np.int64),
+        }
+        intent_logits, sub_logits, slot_logits = (out[0] for out in self.session.run(None, feeds))
+        intent, sub = softmax(intent_logits), softmax(sub_logits)
+        index, sub_index = int(intent.argmax()), int(sub.argmax())
+        confidence = float(intent[index])
+        if not math.isfinite(confidence):
+            raise ValueError("Intent classifier produced a non-finite score")
+        # Each word takes the tag of its first sub-word token.
+        tags = ["O"] * len(words)
+        seen = set()
+        for position, word in enumerate(encoding.word_ids):
+            if word is not None and word not in seen:
+                seen.add(word)
+                tags[word] = self.slot_tags[int(np.argmax(slot_logits[position]))]
+        return {
+            "id": index,
+            "label": self.intents[index],
+            "score": confidence,
+            "sub_action": self.sub_actions[sub_index],
+            "sub_score": float(sub[sub_index]),
+            "slots": bio_spans(words, tags),
+        }
 
 
 def tfidf_normalize(text: str) -> str:

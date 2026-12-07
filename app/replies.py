@@ -1,5 +1,6 @@
 from .focus import FOCUS_PHRASES
 from .protocol import INTENT_LABELS, NO_INTENT
+from .reminders import REMINDER_PHRASES
 
 # What MiniMate says for each intent. Edit freely; every phrase is synthesized once at startup.
 REPLIES = {
@@ -13,7 +14,13 @@ REPLIES = {
 }
 NO_INTENT_REPLY = "Xin lỗi, mình chưa nghe rõ. Bạn nói lại nhé."
 QUESTION_PLACEHOLDER = "Để mình tìm nhé."
-CANNED = (*REPLIES.values(), NO_INTENT_REPLY, QUESTION_PLACEHOLDER, *FOCUS_PHRASES)
+CANNED = (
+    *REPLIES.values(),
+    NO_INTENT_REPLY,
+    QUESTION_PLACEHOLDER,
+    *FOCUS_PHRASES,
+    *REMINDER_PHRASES,
+)
 assert set(REPLIES) | {"open_question"} == set(INTENT_LABELS)
 
 

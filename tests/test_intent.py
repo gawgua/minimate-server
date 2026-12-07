@@ -128,3 +128,98 @@ def test_only_default_dir_downloads(export, monkeypatch):
     monkeypatch.setattr("app.config.INTENT_MODEL_DIR", export.path)
     IntentClassifier.load(export.path)
     fetch.assert_called_once()
+
+
+JOINT_CONFIG = {
+    "intent_labels": ["greeting", "schedule_reminder"],
+    "sub_action_labels": ["greeting_hello", "reminder_create"],
+    "slot_labels": ["O", "B-TIME", "I-TIME", "B-TASK", "I-TASK"],
+    "max_length": 64,
+}
+
+
+@pytest.fixture
+def joint(monkeypatch, tmp_path):
+    (tmp_path / "joint_config.json").write_text(json.dumps(JOINT_CONFIG))
+    session = Mock()
+    session.get_inputs.return_value = [
+        SimpleNamespace(name="input_ids"),
+        SimpleNamespace(name="attention_mask"),
+    ]
+    session.get_outputs.return_value = [SimpleNamespace(shape=["b", n]) for n in (2, 2, 5)]
+    # "Nhắc mình 8 giờ học bài": <s>, one token per word except "học" split in two, </s>.
+    tags = [0, 0, 0, 1, 2, 3, 4, 4, 0]
+    slot_logits = np.eye(5)[tags] * 5
+    session.run.return_value = [
+        np.array([[0.0, np.log(9.0)]]),
+        np.array([[0.0, np.log(3.0)]]),
+        slot_logits[None],
+    ]
+    encoding = SimpleNamespace(
+        ids=list(range(9)), attention_mask=[1] * 9, word_ids=[None, 0, 1, 2, 3, 4, 4, 5, None]
+    )
+    tokenizer = Mock()
+    tokenizer.encode.return_value = encoding
+    ort = SimpleNamespace(SessionOptions=Mock(), InferenceSession=Mock(return_value=session))
+    tokenizers = SimpleNamespace(Tokenizer=SimpleNamespace(from_file=Mock(return_value=tokenizer)))
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+    monkeypatch.setitem(sys.modules, "tokenizers", tokenizers)
+    return SimpleNamespace(path=str(tmp_path), session=session, tokenizer=tokenizer)
+
+
+def test_joint_reads_intent_sub_action_and_slots(joint):
+    result = intent.JointIntentClassifier.load(joint.path).classify("Nhắc mình 8 giờ học bài.")
+    joint.tokenizer.encode.assert_called_once_with(
+        ["Nhắc", "mình", "8", "giờ", "học", "bài", "."], is_pretokenized=True
+    )
+    assert (result["label"], result["sub_action"]) == ("schedule_reminder", "reminder_create")
+    assert result["score"] == pytest.approx(0.9) and result["sub_score"] == pytest.approx(0.75)
+    assert result["slots"] == [["TIME", "8 giờ"], ["TASK", "học bài"]]
+
+
+def test_joint_empty_text_is_out_of_scope(joint):
+    result = intent.JointIntentClassifier.load(joint.path).classify("  ")
+    assert (result["label"], result["slots"]) == ("out_of_scope", [])
+    joint.session.run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"slot_labels": ["B-TIME", "I-TIME"]}, "slot tags"),
+        ({"sub_action_labels": []}, "sub-action"),
+        ({"intent_labels": ["greeting", "greeting"]}, "duplicate"),
+    ],
+)
+def test_joint_rejects_bad_config(joint, tmp_path, change, message):
+    (tmp_path / "joint_config.json").write_text(json.dumps({**JOINT_CONFIG, **change}))
+    with pytest.raises(ValueError, match=message):
+        intent.JointIntentClassifier.load(joint.path)
+
+
+def test_joint_rejects_mismatched_onnx(joint):
+    joint.session.get_outputs.return_value = [SimpleNamespace(shape=["b", 2])] * 3
+    with pytest.raises(ValueError, match="does not match"):
+        intent.JointIntentClassifier.load(joint.path)
+
+
+@pytest.mark.parametrize(
+    ("tags", "spans"),
+    [
+        (["B-TIME", "I-TIME", "O", "B-TASK"], [["TIME", "a b"], ["TASK", "d"]]),
+        (["I-TASK", "I-TASK", "B-TASK", "O"], [["TASK", "a b"], ["TASK", "c"]]),
+        (["B-DATE", "I-TIME", "I-TIME", "O"], [["DATE", "a"], ["TIME", "b c"]]),
+    ],
+)
+def test_bio_spans(tags, spans):
+    assert intent.bio_spans(["a", "b", "c", "d"], tags) == spans
+
+
+def test_only_default_joint_dir_downloads(joint, monkeypatch):
+    fetch = Mock()
+    monkeypatch.setattr(intent, "fetch_joint_v3", fetch)
+    intent.JointIntentClassifier.load(joint.path)
+    fetch.assert_not_called()
+    monkeypatch.setattr("app.config.INTENT_JOINT_DIR", joint.path)
+    intent.JointIntentClassifier.load(joint.path)
+    fetch.assert_called_once()

@@ -141,7 +141,7 @@ def wait_until_idle(switcher):
 def test_dashboard_switch_unloads_blocks_and_reports_progress(client, switcher):
     page = client.get("/dashboard/intent-model").json()
     assert page["active"] == "roberta_v4"
-    assert [option["key"] for option in page["options"]] == ["roberta_v4", "tfidf_lr"]
+    assert [option["key"] for option in page["options"]] == ["roberta_v4", "joint_v3", "tfidf_lr"]
     assert all(option["available"] for option in page["options"])
 
     post = client.post("/dashboard/intent-model", json={"model": "tfidf_lr"})

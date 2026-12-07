@@ -3,11 +3,15 @@ import logging
 import threading
 from pathlib import Path
 
-from .intent import IntentClassifier, TfidfIntentClassifier
+from .intent import IntentClassifier, JointIntentClassifier, TfidfIntentClassifier
 
 log = logging.getLogger(__name__)
 
-MODEL_NAMES = {"roberta_v4": "RoBERTa v4 (ONNX INT8)", "tfidf_lr": "TF-IDF + Logistic Regression"}
+MODEL_NAMES = {
+    "roberta_v4": "RoBERTa v4 (ONNX INT8)",
+    "joint_v3": "Joint v3 (intent + slots, ONNX INT8)",
+    "tfidf_lr": "TF-IDF + Logistic Regression",
+}
 WARM_UP_TEXT = "Xin chào."
 
 
@@ -89,6 +93,8 @@ class IntentSwitcher:
     def _load(self, key: str):
         if key == "tfidf_lr":
             classifier = TfidfIntentClassifier.load(self.settings.intent_tfidf_dir, self._report)
+        elif key == "joint_v3":
+            classifier = JointIntentClassifier.load(self.settings.intent_joint_dir, self._report)
         else:
             classifier = IntentClassifier.load(self.settings.intent_model_dir, self._report)
         self._report(0.95, "Warming up")
