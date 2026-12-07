@@ -12,6 +12,7 @@ import uvicorn
 
 from app.asr import ASRService
 from app.main import app
+from app.replies import NO_INTENT_REPLY
 from scripts import benchmark, test_client
 
 
@@ -28,7 +29,7 @@ def test_invalid_wav(tmp_path):
         test_client.read_wav(path)
 
 
-def test_benchmark_asgi(client, monkeypatch, tmp_path):
+def test_benchmark_asgi(client, monkeypatch, tmp_path, speech):
     @asynccontextmanager
     async def connect(url, **kwargs):
         with client.websocket_connect("/ws/asr", subprotocols=kwargs["subprotocols"]) as session:
@@ -54,9 +55,9 @@ def test_benchmark_asgi(client, monkeypatch, tmp_path):
         (row,) = csv.DictReader(handle)
     assert row["text"] == "Xin chào" and row["file"] == "speech.wav"
     assert float(row["rtf"]) == float(row["inference_seconds"]) / 0.4
-    filtered = tmp_path / "filtered.wav"
-    asyncio.run(test_client.request(tmp_path / "speech.wav", args.server, filtered_wav=filtered))
-    assert test_client.read_wav(filtered) == bytes(12800)
+    reply = tmp_path / "reply.wav"
+    asyncio.run(test_client.request(tmp_path / "speech.wav", args.server, reply_wav=reply))
+    assert test_client.read_wav(reply) == speech(NO_INTENT_REPLY)
 
 
 def test_client_loopback(service, monkeypatch, tmp_path):
