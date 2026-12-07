@@ -9,6 +9,7 @@ import numpy as np
 from .config import RATE, VOICE_NAME
 from .protocol import REPLY_MAX_SECONDS
 from .replies import CANNED
+from .tts_text import spoken
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +58,8 @@ class TTSService:
         return service
 
     def synthesize(self, text: str) -> bytes:
-        chunks = [chunk.audio_int16_array for chunk in self.voice.synthesize(text)]
+        # Numbers, times and symbols as words, so Piper says them the same way every time.
+        chunks = [chunk.audio_int16_array for chunk in self.voice.synthesize(spoken(text))]
         if not chunks:
             return b""
         audio = np.concatenate(chunks).astype(np.float32) * GAIN

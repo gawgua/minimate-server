@@ -1,6 +1,6 @@
 # ESP32 Vietnamese ASR server
 
-Stream push-to-talk audio from an ESP32-S3 to a Python host on the same Wi-Fi network. Send `END` to receive a spoken Vietnamese reply and the predicted intent ID over the open WebSocket. The dashboard pairs the original, filtered, and reply audio with the Vietnamese transcript. The FastAPI process runs Qwen ASR, the team's RoBERTa v4 intent classifier, and Piper text to speech locally.
+Stream push-to-talk audio from an ESP32-S3 to a Python host on the same Wi-Fi network. Send `END` to receive a spoken Vietnamese reply and the predicted intent ID over the open WebSocket. The dashboard pairs the original, filtered, and reply audio with the Vietnamese transcript. Spoken reminders are saved in SQLite and pushed back to the device when they are due. The FastAPI process runs Qwen ASR, the team's Joint v3 intent and slot model, and Piper text to speech locally.
 
 ## Pipeline
 
@@ -8,7 +8,8 @@ Stream push-to-talk audio from an ESP32-S3 to a Python host on the same Wi-Fi ne
 | --- | --- | --- | --- |
 | Clean audio | 9-sample median declick, then a zero-phase high-pass at `HIGHPASS_HZ` | CPU, NumPy | a few ms |
 | Speech to text | [Qwen3-ASR 1.7B ViMD fine-tune](https://huggingface.co/duclvQ/qwen3-asr-1.7b-vimd-full) | CUDA, or CPU BF16 | 1.5–2.6 s on CPU BF16 |
-| Intent | RoBERTa v4, ONNX INT8 (default), or TF-IDF + logistic regression | CPU | about 16 ms, or under 1 ms |
+| Intent | RoBERTa v4 (default), ONNX INT8; or Joint v3 (intent, sub-action and slots); or TF-IDF + logistic regression | CPU | about 16 ms, or under 1 ms for TF-IDF |
+| Reminder | Rule-based date and time reader in `app/reminders.py`, SQLite store | CPU | under 1 ms |
 | Focus command | Rule parser in `app/focus.py` | CPU | under 1 ms |
 | Reply speech | [Piper](https://github.com/OHF-Voice/piper1-gpl) `vi_VN-vais1000-medium`, canned replies cached at startup | CPU | 0 s cached, about 0.1 s otherwise |
 
@@ -48,7 +49,7 @@ For a custom cache, set `HF_HUB_CACHE=/data/hf-cache` in the launch environment 
 
 ## Intent models
 
-The server ships two intent models. Only one is in memory at a time, and the dashboard switches between them. Both predict the same 7 intents: `check_focus_session`, `focus_session_control`, `greeting`, `open_question`, `out_of_scope`, `repeat_response`, and `schedule_reminder`. The intent ID sent to the ESP32 comes from the label name, in the order of the ESP32 `IntentId` enum, never from a model's own class index. A model with a different label order needs no firmware change.
+The server ships three intent models. Only one is in memory at a time, and the dashboard switches between them. All predict the same 7 intents: `check_focus_session`, `focus_session_control`, `greeting`, `open_question`, `out_of_scope`, `repeat_response`, and `schedule_reminder`. The intent ID sent to the ESP32 comes from the label name, in the order of the ESP32 `IntentId` enum, never from a model's own class index. A model with a different label order needs no firmware change.
 
 | | RoBERTa v4 (`roberta_v4`, default) | TF-IDF + LR (`tfidf_lr`) |
 | --- | --- | --- |
@@ -63,7 +64,9 @@ The server ships two intent models. Only one is in memory at a time, and the das
 
 Most RoBERTa v4 errors on that test split are label disagreements rather than mistakes. The split labels resume and cancel requests, and greetings that mention studying, as `out_of_scope`. RoBERTa v4 labels them `focus_session_control` and `greeting`. The earlier BamiBERT classifier scored 91.8% on the same split and made most of the same choices. RoBERTa v4 replaced it on 2026-12-07.
 
-Startup loads RoBERTa v4 from `INTENT_MODEL_DIR`, by default `models/hf_intent_v4`, on CPU. The folder needs `config.json` with the intent names in `id2label`, `tokenizer.json`, and `model_int8.onnx`. When the folder is the default and a file is missing, startup downloads it from `minimate_intent_v4/models/hf_intent_v4` in [the `Hiepnguyen17/TTNT_MINIMATE` repo](https://github.com/Hiepnguyen17/TTNT_MINIMATE/tree/68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_intent_v4) at commit `68a89c7` and checks its pinned SHA-256. The download is about 105 MB. Later starts use the local copy and work offline. The folder is ignored by git. To use a newer export, point `INTENT_MODEL_DIR` at it, or update the commit and hashes in `app/intent.py`. Inputs are cut at 64 tokens, as in training. Load takes about 2 s. Set `INTENT_DEFAULT_MODEL=tfidf_lr` to start with the TF-IDF model instead. An enabled classifier must load before the server is ready. Set `INTENT_ENABLED=false` for transcription-only operation.
+**Joint v3** (`joint_v3`) is the same RoBERTa family with three outputs from one pass: the intent, one of 16 sub-actions (`reminder_create`, `reminder_lookup`, `reminder_delete`, `focus_start`, `focus_pause` and others), and a BIO slot tag per word for `TASK`, `DATE`, `TIME`, `PERIOD`, `RELATIVE`, `DURATION` and `REPEAT`. Its author reports 97.0% intent accuracy, 97.3% sub-action accuracy and 0.90 slot micro-F1 on a 367-sentence test set. Its sub-action and `TASK` slot drive reminders directly. The other two models give only the intent, so for them the action and task come from rules (see Reminders). It loads from `INTENT_JOINT_DIR`, by default `models/hf_joint_v3`, which needs `joint_config.json`, `tokenizer.json` and `joint_model_int8.onnx`. A missing default file is downloaded from `minimate_joint_v3/models/hf_joint_v3` in [the same repo](https://github.com/Hiepnguyen17/TTNT_MINIMATE/tree/68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_joint_v3) at commit `68a89c7` and checked against its pinned SHA-256, about 105 MB. Text is split into words with the regular expression from the model's own code before tokenizing, and each word takes the slot tag of its first sub-word token.
+
+Startup loads RoBERTa v4 from `INTENT_MODEL_DIR`, by default `models/hf_intent_v4`, on CPU. The folder needs `config.json` with the intent names in `id2label`, `tokenizer.json`, and `model_int8.onnx`. When the folder is the default and a file is missing, startup downloads it from `minimate_intent_v4/models/hf_intent_v4` in [the `Hiepnguyen17/TTNT_MINIMATE` repo](https://github.com/Hiepnguyen17/TTNT_MINIMATE/tree/68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_intent_v4) at commit `68a89c7` and checks its pinned SHA-256. The download is about 105 MB. Later starts use the local copy and work offline. The folder is ignored by git. To use a newer export, point `INTENT_MODEL_DIR` at it, or update the commit and hashes in `app/intent.py`. Inputs are cut at 64 tokens, as in training. Load takes about 2 s. Set `INTENT_DEFAULT_MODEL=joint_v3` or `tfidf_lr` to start with another model. An enabled classifier must load before the server is ready. Set `INTENT_ENABLED=false` for transcription-only operation.
 
 The TF-IDF + logistic regression pipeline has a validated confidence threshold of 0.40. Place its `intent_pipeline.joblib` and `inference_config.json` in `INTENT_TFIDF_DIR`, which defaults to `models/minimate_synthetic_v1`, committed because the model is not published online. The server checks the SHA-256 in `inference_config.json` before loading, and loads the pickle through an allowlist that refuses any class except the 8 sklearn, numpy, and joblib classes the pipeline uses. It needs `scikit-learn` 1.9.x. A version mismatch logs one warning. `INTENT_DEFAULT_MODEL` picks the model loaded at startup.
 
@@ -78,6 +81,64 @@ python scripts/train_tfidf.py --input data.csv --baseline '' --baseline-revision
 ## Text to speech
 
 Startup then loads the [Piper](https://github.com/OHF-Voice/piper1-gpl) voice `TTS_VOICE` on CPU, by default [`vi_VN-vais1000-medium`](https://huggingface.co/rhasspy/piper-voices/tree/main/vi/vi_VN/vais1000/medium) from `rhasspy/piper-voices`. The first start downloads its 61 MB ONNX model and config into the Hugging Face cache. Later starts use the cache when the Hub is unreachable or `HF_HUB_OFFLINE=1`. Startup synthesizes every canned reply once, about 2 s, so those replies cost nothing per request. Other Piper voices work by name, for example `vi_VN-25hours_single-low`, or as a local `.onnx` path with its `.onnx.json` beside it. A voice that fails to load stops startup. Set `TTS_ENABLED=false` to skip TTS and send the filtered recording back instead, as earlier versions did.
+
+Before Piper reads a reply, `app/tts_text.py` writes out every number, time, date and symbol as Vietnamese words, so the voice says them the same way every time. The dashboard and logs keep the original text.
+
+| Written | Spoken |
+| --- | --- |
+| `08:30`, `8h30` / `08:00`, `8h` | `tám giờ ba mươi` / `tám giờ` |
+| `08:99` (not a clock time) | `tám hai chấm chín mươi chín` |
+| `8,5`, `8.5` / `3.14` / `0,05` | `tám phẩy năm` / `ba phẩy mười bốn` / `không phẩy không năm` |
+| `15/12` / `15/12/2026` | `ngày mười lăm tháng mười hai` / `… năm hai nghìn không trăm hai mươi sáu` |
+| `1.000.000` / `50.000đ`, `50k` | `một triệu` / `năm mươi nghìn đồng` |
+| `50%` / `-5` / `5-10 km` | `năm mươi phần trăm` / `âm năm` / `năm đến mười ki lô mét` |
+| `thứ 4` | `thứ tư` |
+| `21`, `24`, `105`, `1005` | `hai mươi mốt`, `hai mươi tư`, `một trăm linh năm`, `một nghìn không trăm linh năm` |
+| `0912345678` | Digit by digit, like any number with a leading zero |
+| `&`, `+`, `=` / `MiniMate` | `và`, `cộng`, `bằng` / `mi ni mết` |
+
+A dot followed by exactly three digits separates thousands, as in Vietnamese; any other dot or comma between digits is a decimal point. Numbers of a trillion or more are read digit by digit. A hyphen between two numbers is read as a range, so an ISO date like `2026-12-08` would come out as one.
+
+## Reminder database
+
+Startup opens the SQLite file `DB_PATH`, by default `data/minimate.db`, and brings its schema up to date. A file that can't be opened, isn't SQLite, or was written by a newer server stops startup. The folder and file are ignored by git. The schema follows the reminder tables in [Hiepnguyen17/TTNT_MINIMATE](https://github.com/Hiepnguyen17/TTNT_MINIMATE/blob/68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_joint_v3/src/minimate/reminder_storage.py), with real foreign keys.
+
+| Table | Holds |
+| --- | --- |
+| `reminders` | `content`, `due_at`, optional `repeat_rule`, `timezone` (default `Asia/Ho_Chi_Minh`), `status` (`scheduled`, `done` or `cancelled`), and the `transcript` that created it |
+| `reminder_deliveries` | One row per delivered occurrence, unique on reminder and time, with `pending`, `delivered` or `failed` and the error. Deleting a reminder deletes its deliveries. |
+
+Times are stored as UTC ISO 8601, so text order is time order, and must be timezone-aware. `PRAGMA user_version` records the schema version. Each new version is a script appended to `MIGRATIONS` in `app/storage.py`.
+
+## Reminders
+
+Every intent model handles reminders. The model only has to label the request `schedule_reminder`; `app/reminders.py` does the rest:
+
+- **Action** (create, list or delete): Joint v3's sub-action. RoBERTa v4 and TF-IDF give only the intent, so keywords decide: `xóa`/`hủy`/`bỏ` … `nhắc`/`lịch` deletes, `xem`/`liệt kê` … `lịch`, `có lịch … gì` lists, anything else creates. These are adapted from the fallback patterns in Hiep's `slot_normalizer.py`.
+- **Task**: Joint v3's `TASK` slot. Without one, the rules take the transcript, remove the time words the parser below used, treat `nhắc tôi` as a break, trim filler such as `nhắc`, `giúp`, `nhé`, and keep the longest part: `Chín giờ tối mai tôi phải đi học, bạn nhớ nhắc tôi.` gives `đi học`.
+- **Date and time**: always read from the transcript with fixed rules, in `TIMEZONE`, so a model mistake can't set a wrong alarm.
+
+Joint v3 finds the task more reliably on unusual phrasings, because it learned where the task is.
+
+The dialogue follows `task_manager.py` in Hiep's standalone build, one connection at a time:
+
+| Said | Result |
+| --- | --- |
+| `Nhắc mình tám giờ tối mai học bài.` | Saves "học bài" at 20:00 tomorrow: `Được rồi, mình sẽ nhắc bạn học bài lúc tám giờ tối ngày mai.` |
+| `Nhắc tôi học bài.` then `Tám giờ tối mai.` | Asks `Bạn muốn mình nhắc lúc mấy giờ?`, then saves. A missing task is asked the same way. A date or period said first carries over: `Tối mai nhắc tôi gọi mẹ.` then `Lúc chín giờ.` means 21:00 |
+| The same task at the same time again | `Mình đã lưu lời nhắc … rồi.` and saves nothing |
+| `Sáu giờ sáng mỗi ngày nhắc tôi tập thể dục.` | Saves a daily reminder |
+| `Xem các lời nhắc của tôi.`, `Ngày mai tôi có lịch gì?`, `Nhắc lại lịch của tôi.` | Lists up to 3 scheduled reminders, filtered to the day when one is named |
+| `Xóa lời nhắc học bài.` then `Đồng ý.` | Asks first, then cancels it. `Không` or `Thôi` keeps it |
+| `Xóa lời nhắc.` with several saved | Reads up to 5 as a numbered list. Answer `số hai`, `số một và số ba` or `tất cả`, then confirm |
+| Deleting a daily or weekly reminder | Asks `Bạn muốn bỏ lần tới hay hủy cả lịch?`. `Chỉ lần tới` skips the next occurrence; `cả lịch` cancels the series |
+| `Đổi lời nhắc học bài sang chín giờ.` | `Mình chưa sửa được lời nhắc. Bạn xóa lời nhắc cũ rồi tạo lại nhé.` |
+
+A half-finished reminder waits 2 minutes for its missing part. The next turn completes it only if it says a time (or, when the task is missing, says something task-like); other requests pass through, and `thôi` cancels it. A pending delete question is answered before the intent model, so `Đồng ý.` works even though the model calls it out of scope; anything that is not an answer drops the question. Explicit reminder wording counts whatever the model said: `nhắc tôi …`, `tạo lời nhắc`, `xóa lời nhắc`, `xem lịch`, `nhắc lại lịch`, and edits with `sửa`/`đổi`/`dời`. Focus words (`phiên`, `tập trung`, `bộ đếm`) without `lời nhắc` or `lịch` keep a focus command a focus command. Deletes can name the task, the day and the time (`Xóa lời nhắc lúc 8 giờ sáng`). Every reminder reply reaches the ESP32 as intent `6`.
+
+Times can be spoken or written: `tám giờ`, `8 giờ 30`, `8 giờ rưỡi`, `mười giờ kém mười lăm`, `20h45`, with `sáng`, `trưa`, `chiều`, `tối` or `đêm`. Dates: `hôm nay`, `mai`, `ngày kia`, `thứ ba`, `chủ nhật`, `thứ ba tuần sau` (next week's Tuesday), `15/12`, `ngày hai mươi tháng mười hai`. Relative: `sau ba mươi phút`, `hai tiếng nữa`, `nửa tiếng nữa`. Repeats: `mỗi ngày`, `hằng tuần`. An hour without a period becomes the next matching time, for example `9 giờ` at 21:50 means 09:00 tomorrow. A past time, an hour outside the named period, two times in one sentence, an impossible date, a missing task or a missing time gets a spoken explanation and saves nothing. A negated request (`đừng nhắc…`) saves nothing.
+
+A background task checks every second for due reminders. Each one goes to the first idle device on a connection that sent `CAP remind`, as a short two-tone chime followed by `Đến giờ rồi. Nhắc bạn: <task>.` A device that is recording or waiting for a reply is skipped. If it answers busy or doesn't answer within 30 s, the server tries again 15 s later. Each occurrence is delivered at most once, tracked in `reminder_deliveries`. A reminder that no device took within 10 minutes of its time is recorded as missed. Daily and weekly reminders then move to their next time; one-off reminders become `done`. The dashboard result for each recording includes the reminder reply under `reminder`.
 
 ## Running
 
@@ -100,7 +161,7 @@ Before serving requests, startup loads the models and runs one warm-up using one
 
 Open [the recording dashboard](http://127.0.0.1:8000/dashboard) on the server laptop. Each recording shows the transcript and intent as they become available. Play or download the **Original** WAV to hear what arrived from the ESP32, the **Filtered** WAV to hear what ASR received, and the **Reply** WAV to hear what the ESP32 plays. The reply text appears under the intent. The dashboard keeps the last 10 valid recordings in memory and clears them on restart. Access is limited to localhost.
 
-The **Intent model** dropdown at the top of the dashboard chooses which model classifies transcripts: **RoBERTa v4 (ONNX INT8)** or **TF-IDF + Logistic Regression**. Only the chosen model stays in memory. Switching unloads the current model first, then loads the new one in the background. The status shows a percentage and the current step, for example `Loading RoBERTa v4 (ONNX INT8)… 76% · Loading weights`. The dropdown is disabled until the load finishes, and the server refuses another switch with HTTP 409 until then. Transcripts that arrive during a load get no intent (`-1`). If a load fails, the error is shown, no model is loaded, and you can choose again. The choice lasts until restart, which loads `INTENT_DEFAULT_MODEL` again. Each recording shows which model produced its intent.
+The **Intent model** dropdown at the top of the dashboard chooses which model classifies transcripts: **RoBERTa v4 (ONNX INT8)**, **Joint v3** or **TF-IDF + Logistic Regression**. Only the chosen model stays in memory. Switching unloads the current model first, then loads the new one in the background. The status shows a percentage and the current step, for example `Loading RoBERTa v4 (ONNX INT8)… 76% · Loading weights`. The dropdown is disabled until the load finishes, and the server refuses another switch with HTTP 409 until then. Transcripts that arrive during a load get no intent (`-1`). If a load fails, the error is shown, no model is loaded, and you can choose again. The choice lasts until restart, which loads `INTENT_DEFAULT_MODEL` again. Each recording shows which model produced its intent.
 
 The **Device log** section shows the last 200 log lines the ESP32 sent over its WebSocket, with the receive time and the device IP. Each line starts with the device's uptime. Use it when the board runs on external power with no USB serial. The server also writes each line to its own log at INFO. Lines are kept in memory only and cleared on restart.
 
@@ -131,7 +192,8 @@ Process environment values override `.env`. Restart after changes.
 | `MODEL_DTYPE` | `auto` | CUDA uses native BF16 when supported, otherwise FP16. Explicit CUDA choices are `bf16` and `fp16`. CPU defaults to FP32 and can explicitly use `bf16`. |
 | `INTENT_ENABLED` | `true` | Classify nonempty transcriptions. Set to `false` for transcription only. |
 | `INTENT_MODEL_DIR` | `models/hf_intent_v4` | Folder holding the RoBERTa v4 `config.json`, `tokenizer.json`, and `model_int8.onnx`. The default folder is downloaded on first start. |
-| `INTENT_DEFAULT_MODEL` | `roberta_v4` | Intent model loaded at startup: `roberta_v4` or `tfidf_lr` |
+| `INTENT_DEFAULT_MODEL` | `roberta_v4` | Intent model loaded at startup: `roberta_v4`, `joint_v3` or `tfidf_lr` |
+| `INTENT_JOINT_DIR` | `models/hf_joint_v3` | Folder holding the Joint v3 `joint_config.json`, `tokenizer.json` and `joint_model_int8.onnx`. The default folder is downloaded on first start. |
 | `INTENT_TFIDF_DIR` | `models/minimate_synthetic_v1` | Folder holding the TF-IDF `intent_pipeline.joblib` and `inference_config.json` |
 | `MAX_NEW_TOKENS` | `256` | Maximum generated tokens per utterance |
 | `SAMPLE_RATE`, `ASR_LANGUAGE` | `16000`, `Vietnamese` | Fixed ESP32 protocol settings |
@@ -141,6 +203,8 @@ Process environment values override `.env`. Restart after changes.
 | `HIGHPASS_HZ` | `100` | Remove audio below this frequency before ASR, from 0 to 300. `0` disables the filter |
 | `TTS_ENABLED` | `true` | Speak a reply. `false` sends the filtered recording back instead |
 | `TTS_VOICE` | `vi_VN-vais1000-medium` | Piper voice name from `rhasspy/piper-voices`, or a local `.onnx` file |
+| `DB_PATH` | `data/minimate.db` | SQLite file for reminders. Its folder is created if missing. |
+| `TIMEZONE` | `Asia/Ho_Chi_Minh` | IANA time zone for spoken times and reminder due times |
 
 ## ESP32 connection and protocol
 
@@ -157,6 +221,10 @@ Each connection buffers its own recording. At `END`, the server applies a short 
 The same worker passes the cleaned transcript to the selected intent model. The reply's intent ID comes from the predicted label name, in the order of the ESP32 `IntentId` enum, so both models send the same ID for the same intent. If the TF-IDF model's confidence is below its threshold, the reply is `-1`, and the dashboard marks the prediction as below threshold. The dashboard shows the label, score, and model with the transcript and audio. It shows no intent when classification is disabled, the transcript is empty, or classification fails. Classifier errors are logged on the server.
 
 The reply text depends on the intent. Each intent has one fixed Vietnamese phrase in `app/replies.py`, for example `Chào bạn, mình là MiniMate!` for greeting. `-1` gets `Xin lỗi, mình chưa nghe rõ. Bạn nói lại nhé.` `open_question` goes through `answer_question()`, a placeholder for a future LLM that always says `Để mình tìm nhé.` `repeat_response` replays the last reply on the same connection, or says there is nothing to repeat. Piper output is resampled to 16 kHz at 80% of full scale, and phrases outside the cache take about 0.1 s on CPU. If TTS fails, the server logs the error and sends the intent with no audio. With `asr-json`, the result's `reply` field holds `text`, `seconds` of audio, and `tts_seconds` spent synthesizing (0 when cached).
+
+A device that plays pushed reminders sends `CAP remind` after connecting. When one is due and the connection is idle, the server sends the text `REMIND <id>`, the audio as binary chunks of up to 1,600 bytes, then `REMIND END`. The device answers `REMIND OK <id>` when it starts playing, or `REMIND BUSY <id>` when it can't, for example because a recording started. Reply frames and reminder frames never interleave on one connection. Devices that never send `CAP remind` get no reminder frames.
+
+A device that draws named faces sends `CAP face`. Before each reply's audio, together with any `FOCUS` frame, the server then sends `FACE <name>`, one of `speaking`, `greeting`, `answer`, `unsupported`, `repeat`, `check_focus`, `focus_start`, `focus_cancel`, `reminder_set`, `reminder_list`, `success` or `unclear` (`app/faces.py`). It says what happened, not only the intent: a saved reminder is `reminder_set`, a list `reminder_list`, a delete `success`, a question back `unclear`. With `asr-json` the result's `face` field holds the same name.
 
 An odd-length frame or overflowing recording receives `-1` immediately. Send the terminating `END` to clear the discarded recording before starting another, or reconnect to clear the connection's buffer. A text message that starts with `LOG ` carries one device log line. The server stores the first 500 characters for the dashboard and sends no reply. Log lines can arrive at any time, including during a recording, and leave the recording intact. Other unknown text messages are also ignored. Disconnecting discards the partial utterance.
 
@@ -176,7 +244,7 @@ A board that supports the timer sends the text `CAP focus` after connecting. Bef
 | `dừng`, `hủy`, `kết thúc` | `FOCUS stop` | `Đã hủy phiên tập trung.` |
 | `còn bao lâu` (check) | none | `Còn mười hai phút ba mươi giây nữa nhé.` |
 
-The longest session is one hour (`MAX_FOCUS_SECONDS`, mirrored by the sketch). A longer time, an unreadable time, or a command with no session to act on gets a spoken explanation and no command. The command text frame arrives **before** the reply audio, because the firmware treats the first plain intent frame as the end of the reply. With `asr-json`, the result's `focus` field holds the command that was sent, or null. Pause and resume work only when the intent model labels them `focus_session_control`. RoBERTa v4 does. The TF-IDF model treats them as out of scope.
+The longest session is one hour (`MAX_FOCUS_SECONDS`, mirrored by the sketch). A longer time, an unreadable time, or a command with no session to act on gets a spoken explanation and no command. The command text frame arrives **before** the reply audio, because the firmware treats the first plain intent frame as the end of the reply. With `asr-json`, the result's `focus` field holds the command that was sent, or null. Pause and resume work only when the intent model labels them `focus_session_control`. Joint v3 and RoBERTa v4 do. The TF-IDF model treats them as out of scope.
 
 ## WAV client and benchmark
 
@@ -228,8 +296,8 @@ The server code uses the [MIT license](LICENSE). The fine-tune’s model card de
 
 Text to speech uses `piper-tts`, which is GPL-3.0-or-later. Running the server yourself is unaffected. If you distribute the server together with `piper-tts`, the combined work falls under the GPL. Set `TTS_ENABLED=false` and leave `piper-tts` out of the install for an MIT-only deployment. The default `vi_VN-vais1000-medium` voice is trained on VAIS-1000, which is CC BY 4.0, so credit it where you ship the voice. `vi_VN-vivos-x_low` is CC BY-NC-SA 4.0, and the `25hours_single` dataset license is unknown. [Piper](https://github.com/OHF-Voice/piper1-gpl) · [Voice model card](https://huggingface.co/rhasspy/piper-voices/blob/main/vi/vi_VN/vais1000/medium/MODEL_CARD)
 
-The RoBERTa v4 intent model comes from the `Hiepnguyen17/TTNT_MINIMATE` repo, which declares no license. Ask its author before redistributing the weights. The server downloads them at startup and does not include them.
+The Joint v3 and RoBERTa v4 intent models come from the `Hiepnguyen17/TTNT_MINIMATE` repo, which declares no license. Ask its author before redistributing the weights. The server downloads them at startup and does not include them.
 
 ## Credits
 
-The default intent model, RoBERTa v4 (`hf_intent_v4`), was trained and exported to ONNX INT8 by GitHub user [@Hiepnguyen17](https://github.com/Hiepnguyen17). The repo [Hiepnguyen17/TTNT_MINIMATE](https://github.com/Hiepnguyen17/TTNT_MINIMATE) also holds a standalone MiniMate build with a Zipformer ASR, a joint intent and slot model (`minimate_joint_v3`), reminders, and a web monitor. This server uses only the intent model, from commit [`68a89c7`](https://github.com/Hiepnguyen17/TTNT_MINIMATE/tree/68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_intent_v4). The team project is [Artificial-Intelligence_MiniMate](https://github.com/24022943/Artificial-Intelligence_MiniMate), which includes this server and the ESP32 client as submodules.
+The RoBERTa v4 (`hf_intent_v4`, the default) and Joint v3 (`hf_joint_v3`) intent models were trained and exported to ONNX INT8 by GitHub user [@Hiepnguyen17](https://github.com/Hiepnguyen17). The reminder tables and the period rules for reading times follow `reminder_storage.py` and `day_periods.py` from the same repo. The repo [Hiepnguyen17/TTNT_MINIMATE](https://github.com/Hiepnguyen17/TTNT_MINIMATE) also holds a standalone MiniMate build with a Zipformer ASR, a joint intent and slot model (`minimate_joint_v3`), reminders, and a web monitor. This server uses the two intent models, from commit [`68a89c7`](https://github.com/Hiepnguyen17/TTNT_MINIMATE/tree/68a89c79660032454fff27b9f9bb01cbddeaf444/minimate_intent_v4). The team project is [Artificial-Intelligence_MiniMate](https://github.com/24022943/Artificial-Intelligence_MiniMate), which includes this server and the ESP32 client as submodules.
